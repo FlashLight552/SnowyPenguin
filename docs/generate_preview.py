@@ -189,15 +189,15 @@ for i in range(5):
     rounded(draw, (118, 414 + i * 44, random.randint(220, 420), 417 + i * 44), 2, fill=(196, 208, 228, 190))
 
 # inactive window (right lower, behind popover)
-shadow((1168, 654, 1546, 870), 14, blur=22, alpha=90)
-rounded(draw, (1168, 654, 1546, 870), 14, fill=(213, 223, 240, 235), outline=(255, 255, 255, 60))
-rounded(draw, (1168, 654, 1546, 692), 14, fill=(193, 206, 228, 235))
-draw.rectangle([sc(1168), sc(676), sc(1546), sc(692)], fill=(193, 206, 228, 235))
+shadow((1168, 778, 1546, 900), 12, blur=20, alpha=85)
+rounded(draw, (1168, 778, 1546, 900), 12, fill=(213, 223, 240, 232), outline=(255, 255, 255, 58))
+rounded(draw, (1168, 778, 1546, 810), 12, fill=(193, 206, 228, 232))
+draw.rectangle([sc(1168), sc(796), sc(1546), sc(810)], fill=(193, 206, 228, 232))
 for i, c in enumerate([(255, 95, 86), (255, 189, 46), (39, 201, 63)]):
-    ellipse(draw, (1186 + i * 20, 668, 1199 + i * 20, 681), fill=c)
-for i in range(3):
-    rounded(draw, (1190, 712 + i * 42, 1522, 740 + i * 42), 7, fill=(233, 240, 251, 220))
-    rounded(draw, (1206, 720 + i * 42, random.randint(1320, 1470), 728 + i * 42), 4, fill=(168, 184, 212, 200))
+    ellipse(draw, (1184 + i * 18, 789, 1195 + i * 18, 800), fill=c)
+for i in range(2):
+    rounded(draw, (1188, 824 + i * 34, 1524, 848 + i * 34), 6, fill=(233, 240, 251, 215))
+    rounded(draw, (1202, 831 + i * 34, random.randint(1320, 1460), 838 + i * 34), 3, fill=(168, 184, 212, 195))
 
 # ----------------------------------------------------------------------------- active window geometry
 WIN = (180, 205, 1100, 760)
@@ -625,10 +625,9 @@ rounded(draw, (1575, 14, 1577, 19), 1, fill=(232, 238, 250, 220))
 text(draw, 1588, 16.5, "14:05", 12.5, (232, 238, 250), anchor="rm")
 
 # ----------------------------------------------------------------------------- SwiftUI settings popover
-PX, PY, PW, PH = 1200, 38, 362, 590
+PX, PY, PW, PH = 1200, 36, 362, 732
 shadow((PX, PY, PX + PW, PY + PH), 16, blur=30, alpha=150, offset=(0, 14))
-rounded(draw, (PX, PY, PX + PW, PY + PH), 16, fill=(35, 39, 54, 250), outline=(255, 255, 255, 34), width=1.1)
-# top gloss line
+rounded(draw, (PX, PY, PX + PW, PY + PH), 16, fill=(35, 39, 54, 251), outline=(255, 255, 255, 34), width=1.1)
 rounded(draw, (PX + 16, PY + 10, PX + PW - 16, PY + 14), 2, fill=(255, 255, 255, 14))
 
 # header
@@ -640,11 +639,13 @@ ellipse(draw, (PX + PW - 32, PY + 26, PX + PW - 22, PY + 36), fill=(64, 206, 132
 draw.line([(PX + 16, sc(PY + 66)), (sc(PX + PW - 16), sc(PY + 66))], fill=(255, 255, 255, 24), width=sc(1))
 
 LX, RX = PX + 16, PX + PW - 16
+MUTED = (156, 168, 194)
+TXT = (238, 242, 250)
 
 
 def slider(y, value, value_text):
-    text(draw, LX, y, value_text[0], 13, (238, 242, 250), anchor="lm")
-    text(draw, RX, y, value_text[1], 12, (156, 168, 194), anchor="rm")
+    text(draw, LX, y, value_text[0], 13, TXT, anchor="lm")
+    text(draw, RX, y, value_text[1], 12, MUTED, anchor="rm")
     ty = y + 22
     rounded(draw, (LX, ty - 2.5, RX, ty + 2.5), 3, fill=(68, 76, 98, 255))
     fill_x = LX + (RX - LX) * value
@@ -655,41 +656,72 @@ def slider(y, value, value_text):
 
 slider(PY + 82, 0.55, ("Інтенсивність снігу", "55%"))
 slider(PY + 126, 0.25, ("Швидкість заметів", "×0.5"))
+slider(PY + 170, 0.333, ("Розмір сніжинок", "100%"))
+
+# snowflake pattern selector (any subset or all)
+text(draw, LX, PY + 214, "Патерни сніжинок", 13, TXT, bold=True, anchor="lm")
+text(draw, RX - 42, PY + 214, "5 з 5", 11, MUTED, anchor="rm")
+text(draw, RX, PY + 214, "Усі", 11.5, (104, 164, 250), anchor="rm")
+chips = [("round", "Круглі"), ("star", "Зірочки"), ("crystal", "Кристали"), ("hex", "Стільники"), ("sparkle", "Іскри")]
+chip_w = (RX - LX - 8) / 2.0
+for idx, (kind, label) in enumerate(chips):
+    col = idx % 2
+    row = idx // 2
+    x1 = LX + col * (chip_w + 8)
+    y1 = PY + 226 + row * 32
+    x2, y2 = x1 + chip_w, y1 + 26
+    rounded(draw, (x1, y1, x2, y2), 7, fill=(48, 82, 136, 150), outline=(92, 152, 244, 165), width=1.1)
+    icx, icy = x1 + 15, y1 + 13
+    if kind == "round":
+        ellipse(draw, (icx - 4, icy - 4, icx + 4, icy + 4), fill=(236, 244, 255))
+    elif kind == "star":
+        star(draw, icx, icy, 5.6, (236, 244, 255))
+    elif kind == "crystal":
+        snowflake(draw, icx, icy, 6.0, (236, 244, 255), width=1.3)
+    elif kind == "hex":
+        pts = [(icx + math.cos(math.pi / 6 + k * math.pi / 3) * 5.4, icy + math.sin(math.pi / 6 + k * math.pi / 3) * 5.4) for k in range(6)]
+        draw.line([(sc(px), sc(py)) for px, py in pts] + [(sc(pts[0][0]), sc(pts[0][1]))], fill=(236, 244, 255), width=sc(1.8), joint="curve")
+    else:
+        star(draw, icx, icy, 6.0, (236, 244, 255))
+        star(draw, icx, icy, 3.2, (48, 82, 136))
+    text(draw, x1 + 28, y1 + 13.5, label, 11.5, (244, 247, 253), anchor="lm")
+    ellipse(draw, (x2 - 18, y1 + 8, x2 - 8, y1 + 18), fill=(76, 158, 246))
+    line(draw, [(x2 - 15.5, y1 + 13), (x2 - 13.5, y1 + 15.5), (x2 - 10, y1 + 10.5)], (255, 255, 255), width=1.4)
+text(draw, LX, PY + 329, "Можна вибрати один, кілька або всі одразу; хоча б один лишається.", 10.2, MUTED, anchor="lm")
 
 # focus picker
-text(draw, LX, PY + 172, "Поведінка снігу при фокусі вікна", 13, (238, 242, 250), anchor="lm")
-rounded(draw, (LX, PY + 186, RX, PY + 218), 8, fill=(48, 53, 72, 255), outline=(255, 255, 255, 38), width=1.1)
-text(draw, LX + 12, PY + 202, "Замет росте (сніг за вікном)", 12.5, (244, 247, 253), anchor="lm")
-line(draw, [(RX - 22, PY + 198), (RX - 17, PY + 204), (RX - 12, PY + 198)], (176, 188, 212), width=1.8)
-text(draw, LX, PY + 235, "Сніг падає за активним вікном, а на його верхній", 10.8, (156, 168, 194), anchor="lm")
-text(draw, LX, PY + 250, "грані росте замет, який можна скочувати.", 10.8, (156, 168, 194), anchor="lm")
+text(draw, LX, PY + 352, "Поведінка снігу при фокусі вікна", 13, TXT, anchor="lm")
+rounded(draw, (LX, PY + 364, RX, PY + 396), 8, fill=(48, 53, 72, 255), outline=(255, 255, 255, 38), width=1.1)
+text(draw, LX + 12, PY + 380, "Замет росте (сніг за вікном)", 12.5, (244, 247, 253), anchor="lm")
+line(draw, [(RX - 22, PY + 376), (RX - 17, PY + 382), (RX - 12, PY + 376)], (176, 188, 212), width=1.8)
+text(draw, LX, PY + 412, "Сніг падає за активним вікном, а на його верхній", 10.8, MUTED, anchor="lm")
+text(draw, LX, PY + 426, "грані росте замет, який можна скочувати.", 10.8, MUTED, anchor="lm")
 
-slider(PY + 278, 0.375, ("Розмір пінгвіна", "56 pt"))
+slider(PY + 450, 0.375, ("Розмір пінгвіна", "56 pt"))
 
 # battery saver toggle
-text(draw, LX, PY + 328, "Режим економії заряду", 13, (238, 242, 250), anchor="lm")
-TX1, TY1 = RX - 38, PY + 319
+text(draw, LX, PY + 496, "Режим економії заряду", 13, TXT, anchor="lm")
+TX1, TY1 = RX - 38, PY + 487
 rounded(draw, (TX1, TY1, TX1 + 38, TY1 + 21), 11, fill=(56, 156, 112, 255))
 ellipse(draw, (TX1 + 19, TY1 + 1.5, TX1 + 36.5, TY1 + 19.5), fill=(250, 252, 255, 255))
-text(draw, LX, PY + 356, "На акумуляторі: рідший сніг, 12 FPS у спокої,", 10.8, (156, 168, 194), anchor="lm")
-text(draw, LX, PY + 371, "60 FPS лише під час взаємодій.", 10.8, (156, 168, 194), anchor="lm")
+text(draw, LX, PY + 522, "На акумуляторі: рідший сніг, 12 FPS у спокої,", 10.8, MUTED, anchor="lm")
+text(draw, LX, PY + 536, "60 FPS лише під час взаємодій.", 10.8, MUTED, anchor="lm")
 
-draw.line([(sc(LX), sc(PY + 392)), (sc(RX), sc(PY + 392))], fill=(255, 255, 255, 24), width=sc(1))
+draw.line([(sc(LX), sc(PY + 550)), (sc(RX), sc(PY + 550))], fill=(255, 255, 255, 24), width=sc(1))
 
 # destructive button
-rounded(draw, (LX, PY + 404, RX, PY + 440), 9, fill=(86, 44, 56, 255), outline=(255, 126, 138, 55), width=1.1)
-# trash icon
-tx0, ty0 = LX + 20, PY + 422
+rounded(draw, (LX, PY + 562, RX, PY + 598), 9, fill=(86, 44, 56, 255), outline=(255, 126, 138, 55), width=1.1)
+tx0, ty0 = LX + 20, PY + 580
 line(draw, [(tx0 - 7, ty0 - 7), (tx0 + 7, ty0 - 7)], (255, 142, 152), width=2.0)
 line(draw, [(tx0 - 3, ty0 - 10), (tx0 + 3, ty0 - 10)], (255, 142, 152), width=2.0)
 rounded(draw, (tx0 - 6, ty0 - 5, tx0 + 6, ty0 + 9), 2, fill=None, outline=(255, 142, 152), width=1.8)
 for dxx in (-2.5, 2.5):
     line(draw, [(tx0 + dxx, ty0 - 1), (tx0 + dxx, ty0 + 5)], (255, 142, 152), width=1.4)
-text(draw, LX + 36, PY + 422, "Прибрати всіх сніговиків", 13, (255, 158, 166), bold=True, anchor="lm")
-rounded(draw, (RX - 36, PY + 412, RX - 8, PY + 432), 10, fill=(255, 255, 255, 24))
-text(draw, RX - 22, PY + 422, "3", 12, (255, 186, 192), bold=True, anchor="mm")
+text(draw, LX + 36, PY + 580, "Прибрати всіх сніговиків", 13, (255, 158, 166), bold=True, anchor="lm")
+rounded(draw, (RX - 36, PY + 570, RX - 8, PY + 590), 10, fill=(255, 255, 255, 24))
+text(draw, RX - 22, PY + 580, "3", 12, (255, 186, 192), bold=True, anchor="mm")
 
-draw.line([(sc(LX), sc(PY + 454)), (sc(RX), sc(PY + 454))], fill=(255, 255, 255, 24), width=sc(1))
+draw.line([(sc(LX), sc(PY + 610)), (sc(RX), sc(PY + 610))], fill=(255, 255, 255, 24), width=sc(1))
 
 
 def status_row(y, icon, label, value_color):
@@ -701,17 +733,14 @@ def status_row(y, icon, label, value_color):
     text(draw, LX + 18, y, label, 11.5, (188, 198, 220), anchor="lm")
 
 
-status_row(PY + 472, "check", "Accessibility: дозвіл надано", (64, 206, 132))
-status_row(PY + 493, "play", "Активно", (64, 206, 132))
-# battery dot
-rounded(draw, (LX, PY + 506, LX + 10, PY + 516), 2, fill=(150, 164, 192))
-text(draw, LX + 18, PY + 511, "Живлення від мережі", 11.5, (188, 198, 220), anchor="lm")
-# leaf dot
-ellipse(draw, (LX, PY + 527, LX + 10, PY + 537), fill=(98, 170, 232))
-text(draw, LX + 18, PY + 532, "Звичайний режим", 11.5, (188, 198, 220), anchor="lm")
-# quit button
-rounded(draw, (RX - 58, PY + 548, RX, PY + 572), 7, fill=(52, 57, 76, 255), outline=(255, 255, 255, 36), width=1)
-text(draw, RX - 29, PY + 560, "Вийти", 12, (236, 240, 250), anchor="mm")
+status_row(PY + 624, "check", "Accessibility: дозвіл надано", (64, 206, 132))
+status_row(PY + 643, "play", "Активно", (64, 206, 132))
+rounded(draw, (LX, PY + 655, LX + 10, PY + 665), 2, fill=(150, 164, 192))
+text(draw, LX + 18, PY + 660, "Живлення від мережі", 11.5, (188, 198, 220), anchor="lm")
+ellipse(draw, (LX, PY + 674, LX + 10, PY + 684), fill=(98, 170, 232))
+text(draw, LX + 18, PY + 679, "Звичайний режим", 11.5, (188, 198, 220), anchor="lm")
+rounded(draw, (RX - 58, PY + 696, RX, PY + 720), 7, fill=(52, 57, 76, 255), outline=(255, 255, 255, 36), width=1)
+text(draw, RX - 29, PY + 708, "Вийти", 12, (236, 240, 250), anchor="mm")
 
 # soft dark vignette at the bottom corners for depth
 vig = Image.new("RGBA", base.size, (0, 0, 0, 0))

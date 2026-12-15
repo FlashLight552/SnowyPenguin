@@ -2,6 +2,10 @@
 
 Нативний енергоефективний macOS-додаток: снігопад за активним вікном, інтерактивні замети, сніжки, сніговики та пінгвін на робочому столі.
 
+![Приблизний вигляд SnowyPenguin](docs/snowypenguin-preview.png)
+
+*Ілюстрація-макет (не скриншот застосунку), згенерована `docs/generate_preview.py`.*
+
 - **UI:** AppKit + SwiftUI (popover у menu bar), Core Animation (`CAEmitterLayer`, `CAShapeLayer`), SpriteKit (`SKView`).
 - **Збірка:** Swift Package Manager, macOS 13+, Swift 5.9+.
 - **Залежності:** відсутні. Усі текстури сніжинок, пінгвін і сніговики малюються програмно.

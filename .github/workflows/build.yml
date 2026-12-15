@@ -50,11 +50,11 @@ jobs:
       - name: Run unit tests
         run: swift test
 
-      - name: Build .app (native host architecture)
+      - name: Build universal .app (arm64 + x86_64)
         env:
           MARKETING_VERSION: ${{ steps.version.outputs.version }}
           BUILD_NUMBER: ${{ github.run_number }}
-        run: bash Scripts/build_app.sh
+        run: bash Scripts/build_app.sh --universal
 
       - name: Verify bundle
         run: |
@@ -65,7 +65,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
           codesign --verify --deep --strict --verbose=2 "$APP"
-          lipo -info "$APP/Contents/MacOS/SnowyPenguin" || true
+          lipo -info "$APP/Contents/MacOS/SnowyPenguin"
+          ARCHS="$(lipo -archs "$APP/Contents/MacOS/SnowyPenguin")"
+          echo "Architectures: $ARCHS"
+          [[ "$ARCHS" == *"arm64"* && "$ARCHS" == *"x86_64"* ]]
           file "$APP/Contents/MacOS/SnowyPenguin"
           du -sh "$APP"
 

@@ -96,17 +96,20 @@ open dist/SnowyPenguin.app
 
 ## CI/CD
 
-`.github/workflows/build.yml` (GitHub Actions, `macos-latest`):
+`.github/workflows/build.yml` (GitHub Actions):
+
+- **Runner:** `macos-15-intel`. `macos-latest` зараз указує на arm64-пул, де job може стояти в черзі понад 15 хвилин і бути скасованим GitHub; Intel-пул запускається швидко, а кросс-компіляція дає універсальний бінарник.
+- **Архітектури:** `bash Scripts/build_app.sh --universal` збирає слайси `arm64` (нативно для M1–M5) і `x86_64` (Intel) та об’єднує їх через `lipo`; крок Verify перевіряє наявність обох архітектур.
 
 1. `swift test`
 2. обчислення версії: для push у `main` — `1.0.<run_number>`, для тегу `vX.Y.Z` — `X.Y.Z`
-3. `bash Scripts/build_app.sh` з `MARKETING_VERSION`/`BUILD_NUMBER` — нативна архітектура хоста
-4. перевірка `Info.plist` (разом із версією), ad-hoc `codesign --verify`, `lipo -info`, `file`
+3. `bash Scripts/build_app.sh --universal` з `MARKETING_VERSION`/`BUILD_NUMBER`
+4. перевірка `Info.plist` (разом із версією), ad-hoc `codesign --verify`, `lipo -info`/`lipo -archs` (`arm64` + `x86_64`), `file`
 5. пакування `dist/SnowyPenguin-macOS.zip` + SHA-256
 6. `actions/upload-artifact@v4`
 7. **Release:** кожен push у `main` публікує автоматичний реліз із тегом `v1.0.<run_number>` (саме його підхоплює автооновлення); push тегу `v*` публікує реліз із цим тегом. Повторний запуск для того самого тегу перезавантажує ассети (`gh release upload --clobber`). PR-и релізів не створюють.
 
-Артефакт підписаний ad-hoc і **не нотаризований**. Для розповсюдження треба окремо підписати Developer ID і нотаризувати. Для `--universal` потрібні обидва архітектурні слайси; локально це може зайняти більше часу.
+Артефакт підписаний ad-hoc і **не нотаризований**. Для розповсюдження треба окремо підписати Developer ID і нотаризувати. Універсальний `.app` працює нативно на Apple Silicon (M1–M5) та Intel; для запуску ad-hoc збірки на M5 Rosetta не потрібна.
 
 ## Структура
 

@@ -261,7 +261,10 @@ final class OverlayCoordinator {
             onPinnedTokensChanged?(pinned)
         }
 
-        let neededWindows = pinned.union(activeWindow?.token.map { [$0] } ?? [])
+        var neededWindows = pinned
+        if let active = activeWindow {
+            neededWindows.insert(active.token)
+        }
         windowFrames = windowFrames.filter { neededWindows.contains($0.key) }
 
         if total != lastTotalStructures || snowmen != lastSnowmanCount {

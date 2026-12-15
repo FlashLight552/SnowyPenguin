@@ -15,6 +15,7 @@ final class SnowEmitterController {
     }
 
     private var cells: [CellEntry] = []
+    private var builtCells: [CAEmitterCell] = []
     private var intensity: Double = SnowSettings.defaultSnowIntensity
     private var profile: EnergyProfile = .normal
     private var paused = false
@@ -40,6 +41,7 @@ final class SnowEmitterController {
         addCell(image: farImage, birthRate: 8.5, lifetime: 15, velocity: 52, velocityRange: 24, scale: 0.28, scaleRange: 0.12, spin: 0.5, yAcceleration: -2, isFar: true)
         addCell(image: midImage, birthRate: 6.2, lifetime: 11.5, velocity: 84, velocityRange: 30, scale: 0.43, scaleRange: 0.14, spin: 0.8, yAcceleration: -3, isFar: false)
         addCell(image: nearImage, birthRate: 3.8, lifetime: 8.8, velocity: 126, velocityRange: 42, scale: 0.64, scaleRange: 0.18, spin: 1.3, yAcceleration: -4, isFar: false)
+        layer.emitterCells = builtCells
 
         updateSize(size)
         applyRates()
@@ -98,7 +100,7 @@ final class SnowEmitterController {
         cell.spinRange = spin * 2.4
         cell.contentsScale = 1
 
-        layer.addEmitterCell(cell)
+        builtCells.append(cell)
         cells.append(CellEntry(cell: cell, baseBirthRate: birthRate, isFar: isFar))
     }
 

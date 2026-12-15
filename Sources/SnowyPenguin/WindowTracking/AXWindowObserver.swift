@@ -55,9 +55,8 @@ final class AXWindowObserver {
         let result = AXObserverCreate(pid, axObserverCallback, &created)
         guard result == .success, let created else { return nil }
         self.observer = created
-        if let source = AXObserverGetRunLoopSource(created) {
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        }
+        let source = AXObserverGetRunLoopSource(created)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
     }
 
     @discardableResult
@@ -74,9 +73,8 @@ final class AXWindowObserver {
 
     func invalidate() {
         guard let observer else { return }
-        if let source = AXObserverGetRunLoopSource(observer) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
+        let source = AXObserverGetRunLoopSource(observer)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
         self.observer = nil
     }
 

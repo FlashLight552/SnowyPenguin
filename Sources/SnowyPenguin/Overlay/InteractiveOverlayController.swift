@@ -90,7 +90,6 @@ final class InteractiveOverlayController {
         view.frame = CGRect(origin: .zero, size: size)
         view.autoresizingMask = [.width, .height]
         view.allowsTransparency = true
-        view.backgroundColor = .clear
         view.ignoresSiblingOrder = true
         view.shouldCullNonVisibleNodes = true
         view.preferredFramesPerSecond = 24

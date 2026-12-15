@@ -89,7 +89,7 @@ final class SnowmanNode: SKNode {
         let c2 = centers[2]
 
         let snowFill = NSColor(calibratedRed: 0.975, green: 0.99, blue: 1.0, alpha: 1.0)
-        let snowStroke = NSColor(calibratedRed: 0.68, green: 0.81, blue: 0.93, alpha: 0.95)
+        let snowOutline = NSColor(calibratedRed: 0.68, green: 0.81, blue: 0.93, alpha: 0.95)
         let coal = NSColor(calibratedWhite: 0.13, alpha: 1.0)
         let twig = NSColor(calibratedRed: 0.36, green: 0.22, blue: 0.12, alpha: 1.0)
         let carrot = NSColor(calibratedRed: 0.98, green: 0.49, blue: 0.12, alpha: 1.0)
@@ -98,7 +98,7 @@ final class SnowmanNode: SKNode {
         // Tiers, bottom-up. Later tiers are drawn on top of earlier ones.
         let tierSpecs: [(CGPoint, CGFloat)] = [(c0, bottomR), (c1, midR), (c2, topR)]
         for (index, spec) in tierSpecs.enumerated() {
-            let tier = snowEllipse(width: spec.1 * 2, height: spec.1 * 2, fill: snowFill, stroke: snowStroke, lineWidth: 1.6)
+            let tier = snowEllipse(width: spec.1 * 2, height: spec.1 * 2, fill: snowFill, stroke: snowOutline, lineWidth: 1.6)
             tier.position = spec.0
             tier.zPosition = CGFloat(index)
             root.addChild(tier)

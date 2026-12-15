@@ -25,11 +25,17 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var energyMode: EnergyMode = .normal
     @Published private(set) var totalStructures = 0
     @Published private(set) var snowmanCount = 0
+    @Published private(set) var isUpdateBusy = false
+    @Published private(set) var updateFailed = false
+    @Published private(set) var updateStatusText = "Оновлення: очікує перевірки"
+    @Published private(set) var tokenStatusText: String?
 
     var onChange: ((SnowSettings) -> Void)?
     var onClearSnowmen: (() -> Void)?
     var onRequestAccessibility: (() -> Void)?
     var onRefreshStatus: (() -> Void)?
+    var onCheckForUpdates: (() -> Void)?
+    var onSaveGitHubToken: ((String) -> Void)?
 
     private let defaults: UserDefaults
     private static let storageKey = "SnowyPenguin.settings.v1"
@@ -63,8 +69,23 @@ final class SettingsStore: ObservableObject {
         onRefreshStatus?()
     }
 
+    func checkForUpdates() {
+        onCheckForUpdates?()
+    }
+
+    func saveGitHubToken(_ token: String) {
+        onSaveGitHubToken?(token)
+    }
+
     func quit() {
         NSApp.terminate(nil)
+    }
+
+    var appVersionLabel: String {
+        if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !version.isEmpty {
+            return "v\(version)"
+        }
+        return "dev"
     }
 
     // MARK: - Status updates from AppDelegate
@@ -88,6 +109,16 @@ final class SettingsStore: ObservableObject {
     func setStructureCounts(total: Int, snowmen: Int) {
         if totalStructures != total { totalStructures = total }
         if snowmanCount != snowmen { snowmanCount = snowmen }
+    }
+
+    func setUpdateStatus(text: String, busy: Bool, failed: Bool) {
+        if updateStatusText != text { updateStatusText = text }
+        if isUpdateBusy != busy { isUpdateBusy = busy }
+        if updateFailed != failed { updateFailed = failed }
+    }
+
+    func setTokenStatus(_ text: String?) {
+        if tokenStatusText != text { tokenStatusText = text }
     }
 
     var energyModeLabel: String {

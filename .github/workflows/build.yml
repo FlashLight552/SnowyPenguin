@@ -30,10 +30,27 @@ jobs:
           swift --version
           xcodebuild -version
 
+      - name: Compute app version
+        id: version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_NAME}" == "main" ]]; then
+            # Every push to main produces a monotonic 1.0.<run_number> release for in-app updates.
+            VERSION="1.0.${GITHUB_RUN_NUMBER}"
+          else
+            VERSION="0.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "App version: ${VERSION}"
+
       - name: Run unit tests
         run: swift test
 
       - name: Build .app (native host architecture)
+        env:
+          MARKETING_VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
         run: bash Scripts/build_app.sh
 
       - name: Verify bundle
@@ -43,6 +60,7 @@ jobs:
           plutil -lint "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :LSUIElement" "$APP/Contents/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
           codesign --verify --deep --strict --verbose=2 "$APP"
           lipo -info "$APP/Contents/MacOS/SnowyPenguin" || true
           file "$APP/Contents/MacOS/SnowyPenguin"
@@ -65,8 +83,9 @@ jobs:
           retention-days: 14
 
   release:
-    name: Attach artifact to GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Publish GitHub Release (auto-update feed)
+    # main pushes publish a rolling 1.0.<run_number> release; version tags publish vX.Y.Z.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -78,13 +97,33 @@ jobs:
           name: SnowyPenguin-macOS
           path: dist
 
-      - name: Create release
+      - name: Determine release tag
+        id: release_tag
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Release tag: ${TAG}"
+
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            dist/SnowyPenguin-macOS.zip \
-            dist/SnowyPenguin-macOS.zip.sha256 \
-            --title "SnowyPenguin ${GITHUB_REF_NAME}" \
-            --generate-notes
+          TAG="${{ steps.release_tag.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/SnowyPenguin-macOS.zip \
+              dist/SnowyPenguin-macOS.zip.sha256 \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/SnowyPenguin-macOS.zip \
+              dist/SnowyPenguin-macOS.zip.sha256 \
+              --target "${GITHUB_SHA}" \
+              --title "SnowyPenguin ${TAG}" \
+              --generate-notes
+          fi

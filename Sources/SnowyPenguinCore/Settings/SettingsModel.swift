@@ -37,6 +37,8 @@ public struct SnowSettings: Equatable, Codable {
     public var snowSize: Double
     /// Selected snowflake patterns. Never empty after `clamp()`; may contain all patterns.
     public var snowflakePatterns: Set<SnowflakePattern>
+    /// Automatically check GitHub Releases and install a newer version when one is available.
+    public var autoUpdateEnabled: Bool
 
     public static let snowIntensityRange: ClosedRange<Double> = 0.0...1.0
     public static let capSpeedRange: ClosedRange<Double> = 0.0...2.0
@@ -56,6 +58,7 @@ public struct SnowSettings: Equatable, Codable {
         case batterySaverEnabled
         case snowSize
         case snowflakePatterns
+        case autoUpdateEnabled
     }
 
     public init(
@@ -65,7 +68,8 @@ public struct SnowSettings: Equatable, Codable {
         penguinSize: Double = SnowSettings.defaultPenguinSize,
         batterySaverEnabled: Bool = true,
         snowSize: Double = SnowSettings.defaultSnowSize,
-        snowflakePatterns: Set<SnowflakePattern> = SnowflakePattern.all
+        snowflakePatterns: Set<SnowflakePattern> = SnowflakePattern.all,
+        autoUpdateEnabled: Bool = true
     ) {
         self.snowIntensity = snowIntensity
         self.capSpeed = capSpeed
@@ -74,6 +78,7 @@ public struct SnowSettings: Equatable, Codable {
         self.batterySaverEnabled = batterySaverEnabled
         self.snowSize = snowSize
         self.snowflakePatterns = snowflakePatterns
+        self.autoUpdateEnabled = autoUpdateEnabled
         clamp()
     }
 
@@ -88,6 +93,7 @@ public struct SnowSettings: Equatable, Codable {
         self.batterySaverEnabled = try container.decodeIfPresent(Bool.self, forKey: .batterySaverEnabled) ?? true
         self.snowSize = try container.decodeIfPresent(Double.self, forKey: .snowSize) ?? Self.defaultSnowSize
         self.snowflakePatterns = try container.decodeIfPresent(Set<SnowflakePattern>.self, forKey: .snowflakePatterns) ?? SnowflakePattern.all
+        self.autoUpdateEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoUpdateEnabled) ?? true
         clamp()
     }
 

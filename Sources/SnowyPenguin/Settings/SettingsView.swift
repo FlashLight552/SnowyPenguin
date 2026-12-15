@@ -4,6 +4,7 @@ import SnowyPenguinCore
 @MainActor
 struct SettingsView: View {
     @ObservedObject var store: SettingsStore
+    @State private var tokenDraft = ""
 
     var body: some View {
         ScrollView {
@@ -21,6 +22,7 @@ struct SettingsView: View {
                 focusBehaviorPicker
                 penguinControls
                 energyControls
+                updatesSection
 
                 Divider()
 
@@ -254,6 +256,53 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var updatesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Оновлення")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(store.appVersionLabel)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Toggle(isOn: $store.settings.autoUpdateEnabled) {
+                Text("Автоматично оновлювати")
+            }
+            Text("Перевіряє GitHub Releases під час запуску, після сну та кілька разів на день. Нову версію завантажує, звіряє SHA-256 і встановлює з перезапуском.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 8) {
+                Button(store.isUpdateBusy ? "Перевірка…" : "Перевірити оновлення") {
+                    store.checkForUpdates()
+                }
+                .disabled(store.isUpdateBusy)
+                Text(store.updateStatusText)
+                    .font(.caption)
+                    .foregroundStyle(store.updateFailed ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                SecureField("Токен GitHub (для приватного репо)", text: $tokenDraft)
+                    .textFieldStyle(.roundedBorder)
+                Button("Зберегти") {
+                    store.saveGitHubToken(tokenDraft)
+                    tokenDraft = ""
+                }
+            }
+            Text("Необов’язково: потрібен лише для приватного репозиторію, зберігається в Keychain. Порожнє поле + «Зберегти» очищає токен. Також працюють `gh auth login` або змінна SNOWYPENGUIN_GITHUB_TOKEN.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let tokenStatus = store.tokenStatusText {
+                Text(tokenStatus)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 

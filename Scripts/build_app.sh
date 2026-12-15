@@ -69,7 +69,9 @@ chmod +x "$APP/Contents/MacOS/SnowyPenguin"
 cp "$ROOT/Support/Info.plist" "$APP/Contents/Info.plist"
 
 if [[ -n "${MARKETING_VERSION:-}" ]]; then
-    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${MARKETING_VERSION}" "$APP/Contents/Info.plist"
+    # Accept both "1.2.3" and a tag-like "v1.2.3"; the app version must stay numeric for the updater.
+    VERSION_VALUE="${MARKETING_VERSION#v}"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION_VALUE}" "$APP/Contents/Info.plist"
 fi
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "$APP/Contents/Info.plist"

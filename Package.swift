@@ -26,6 +26,7 @@ let package = Package(
                 .linkedFramework("SpriteKit"),
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("IOKit"),
+                .linkedFramework("Security"),
                 .linkedFramework("CoreGraphics")
             ]
         ),

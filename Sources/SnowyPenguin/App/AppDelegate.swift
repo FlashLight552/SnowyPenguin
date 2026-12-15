@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dockTracker: DockTracker?
     private var systemMonitor: SystemStateMonitor?
     private var powerMonitor: PowerStateMonitor?
+    private var updateController: UpdateController?
     private var activationObserver: NSObjectProtocol?
 
     private var pause = PauseCoordinator(reasons: [.accessibilityUnavailable])
@@ -43,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.coordinator?.applySettings(settings)
             self.recomputeEnergy()
+            self.updateController?.autoUpdateEnabled = settings.autoUpdateEnabled
         }
         store.onClearSnowmen = { [weak self] in
             self?.coordinator?.clearAllSnowStructures()
@@ -52,6 +54,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         store.onRefreshStatus = { [weak self] in
             self?.refreshStatus()
+        }
+        store.onCheckForUpdates = { [weak self] in
+            self?.updateController?.checkForUpdates(userInitiated: true)
+        }
+        store.onSaveGitHubToken = { [weak self] token in
+            guard let self else { return }
+            let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if GitHubTokenStore.saveToken(trimmed) {
+                self.store.setTokenStatus(trimmed.isEmpty ? "Токен GitHub очищено" : "Токен GitHub збережено в Keychain")
+            } else {
+                self.store.setTokenStatus("Не вдалося зберегти токен у Keychain")
+            }
         }
 
         // 3. System state (lock, display sleep, session, spaces, displays).
@@ -102,7 +116,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 7. Menu bar UI.
         menuBarController = MenuBarController(store: store)
 
-        // 8. Final initial state reconciliation.
+        // 8. Self-updater (GitHub Releases). The initial check is delayed and one-shot.
+        let updater = UpdateController(autoUpdateEnabled: store.settings.autoUpdateEnabled)
+        updater.onStatusChange = { [weak self] status in
+            self?.store.setUpdateStatus(text: status.message, busy: status.isBusy, failed: status.isFailure)
+        }
+        self.updateController = updater
+        updater.start()
+
+        // 9. Final initial state reconciliation.
         reconcilePause(forceCoordinator: true)
         store.setPause(summary: pause.summary, paused: pause.isPaused)
         store.setStructureCounts(total: 0, snowmen: 0)
@@ -121,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         systemMonitor = nil
         powerMonitor?.stop()
         powerMonitor = nil
+        updateController?.stop()
+        updateController = nil
         coordinator?.shutdown()
         coordinator = nil
         menuBarController?.closePopover()
@@ -159,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             dockTracker?.refresh()
         }
         powerMonitor?.refresh()
+        updateController?.autoCheckIfNeeded()
         reconcilePause(forceCoordinator: false)
         store.setPause(summary: pause.summary, paused: pause.isPaused)
         if let snapshot = lastActiveSnapshot {
@@ -268,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .systemDidWake:
             powerMonitor?.refresh()
             dockTracker?.refresh()
+            updateController?.autoCheckIfNeeded()
             if accessibilityGranted {
                 windowTracker?.refreshFromFrontmost()
             }

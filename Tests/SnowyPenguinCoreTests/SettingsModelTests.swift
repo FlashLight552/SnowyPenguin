@@ -8,6 +8,7 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertEqual(settings.snowflakePatterns, SnowflakePattern.all)
         XCTAssertEqual(settings.snowflakePatterns.count, SnowflakePattern.allCases.count)
         XCTAssertEqual(SnowflakePattern.allCases.count, 5)
+        XCTAssertTrue(settings.autoUpdateEnabled)
     }
 
     func testClampKeepsSnowSizeInRange() {
@@ -43,7 +44,8 @@ final class SettingsModelTests: XCTestCase {
             penguinSize: 72,
             batterySaverEnabled: false,
             snowSize: 1.6,
-            snowflakePatterns: [.round, .hex, .sparkle]
+            snowflakePatterns: [.round, .hex, .sparkle],
+            autoUpdateEnabled: false
         )
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(SnowSettings.self, from: data)
@@ -66,5 +68,6 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertEqual(decoded.penguinSize, 64, accuracy: 0.0001)
         XCTAssertEqual(decoded.snowSize, SnowSettings.defaultSnowSize, accuracy: 0.0001)
         XCTAssertEqual(decoded.snowflakePatterns, SnowflakePattern.all)
+        XCTAssertTrue(decoded.autoUpdateEnabled)
     }
 }

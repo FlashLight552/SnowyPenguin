@@ -16,8 +16,11 @@ concurrency:
 
 jobs:
   build:
-    name: Build SnowyPenguin.app (macos-latest)
-    runs-on: macos-latest
+    name: Build SnowyPenguin.app (macos-15-intel)
+    # macos-latest currently points at arm64 runners whose pool can queue for >15 min
+    # (GitHub auto-cancels jobs queued longer than that). The Intel image is used for CI;
+    # the produced x86_64 .app also runs on Apple Silicon via Rosetta 2.
+    runs-on: macos-15-intel
     timeout-minutes: 30
 
     steps:

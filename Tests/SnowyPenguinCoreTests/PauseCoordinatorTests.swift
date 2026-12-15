@@ -11,7 +11,8 @@ final class PauseCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(coordinator.set(.screenLocked, active: true))
         XCTAssertTrue(coordinator.isPaused)
-        XCTAssertTrue(coordinator.set(.thermalCritical, active: true))
+        // Adding more reasons while already paused does not change the aggregate paused state.
+        XCTAssertFalse(coordinator.set(.thermalCritical, active: true))
         XCTAssertFalse(coordinator.set(.displayAsleep, active: true))
         XCTAssertEqual(coordinator.reasons, [.screenLocked, .thermalCritical, .displayAsleep])
     }

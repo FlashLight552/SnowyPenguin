@@ -3,27 +3,47 @@ import Foundation
 import QuartzCore
 import SnowyPenguinCore
 
-/// Creates and controls the Core Animation snowfall layer: a CAEmitterLayer with three soft flake cells.
+/// Creates and controls the Core Animation snowfall layer.
+///
+/// There are three depth layers (far / mid / near) and a separate emitter cell for every
+/// `SnowflakePattern` in each depth. Unselected patterns simply get `birthRate = 0`; the birth
+/// rate of a depth layer is shared between the selected patterns, so density stays stable whether
+/// one pattern, a subset, or all patterns are enabled. The snow-size multiplier scales every cell.
 /// Pausing sets both `birthRate` and `speed` to zero; resuming restores the configured rates.
 final class SnowEmitterController {
     let layer = CAEmitterLayer()
 
     private struct CellEntry {
         let cell: CAEmitterCell
-        let baseBirthRate: Float
+        let depthBirthRate: Float
+        let baseScale: CGFloat
+        let baseScaleRange: CGFloat
+        let isFar: Bool
+        let pattern: SnowflakePattern
+    }
+
+    private struct DepthSpec {
+        let birthRate: Float
+        let lifetime: Float
+        let velocity: CGFloat
+        let velocityRange: CGFloat
+        let scale: CGFloat
+        let scaleRange: CGFloat
+        let spin: CGFloat
+        let yAcceleration: CGFloat
         let isFar: Bool
     }
 
     private var cells: [CellEntry] = []
     private var builtCells: [CAEmitterCell] = []
-    private var intensity: Double = SnowSettings.defaultSnowIntensity
+    private var settings = SnowSettings()
     private var profile: EnergyProfile = .normal
     private var paused = false
     private var layerSize: CGSize = .zero
 
-    init(size: CGSize, intensity: Double, profile: EnergyProfile) {
+    init(size: CGSize, settings: SnowSettings, profile: EnergyProfile) {
         self.layerSize = size
-        self.intensity = intensity
+        self.settings = settings.clamped()
         self.profile = profile
 
         layer.name = "SnowEmitterLayer"
@@ -34,13 +54,24 @@ final class SnowEmitterController {
         layer.speed = 1
         layer.seed = 37
 
-        let farImage = Self.makeFlakeImage(diameter: 32, softness: 0.25)
-        let midImage = Self.makeFlakeImage(diameter: 32, softness: 0.45)
-        let nearImage = Self.makeFlakeImage(diameter: 32, softness: 0.7)
+        var images: [SnowflakePattern: CGImage] = [:]
+        for pattern in SnowflakePattern.allCases {
+            if let image = SnowflakeArt.image(for: pattern) {
+                images[pattern] = image
+            }
+        }
 
-        addCell(image: farImage, birthRate: 8.5, lifetime: 15, velocity: 52, velocityRange: 24, scale: 0.28, scaleRange: 0.12, spin: 0.5, yAcceleration: -2, isFar: true)
-        addCell(image: midImage, birthRate: 6.2, lifetime: 11.5, velocity: 84, velocityRange: 30, scale: 0.43, scaleRange: 0.14, spin: 0.8, yAcceleration: -3, isFar: false)
-        addCell(image: nearImage, birthRate: 3.8, lifetime: 8.8, velocity: 126, velocityRange: 42, scale: 0.64, scaleRange: 0.18, spin: 1.3, yAcceleration: -4, isFar: false)
+        let depths: [DepthSpec] = [
+            DepthSpec(birthRate: 8.5, lifetime: 15, velocity: 52, velocityRange: 24, scale: 0.19, scaleRange: 0.055, spin: 0.5, yAcceleration: -2, isFar: true),
+            DepthSpec(birthRate: 6.2, lifetime: 11.5, velocity: 84, velocityRange: 30, scale: 0.30, scaleRange: 0.07, spin: 0.8, yAcceleration: -3, isFar: false),
+            DepthSpec(birthRate: 3.8, lifetime: 8.8, velocity: 126, velocityRange: 42, scale: 0.44, scaleRange: 0.09, spin: 1.3, yAcceleration: -4, isFar: false)
+        ]
+
+        for depth in depths {
+            for pattern in SnowflakePattern.allCases {
+                addCell(image: images[pattern], pattern: pattern, depth: depth)
+            }
+        }
         layer.emitterCells = builtCells
 
         updateSize(size)
@@ -56,8 +87,8 @@ final class SnowEmitterController {
         layer.emitterSize = CGSize(width: safeWidth * 1.3, height: 2)
     }
 
-    func apply(intensity: Double, profile: EnergyProfile) {
-        self.intensity = min(max(intensity, 0), 1)
+    func apply(settings: SnowSettings, profile: EnergyProfile) {
+        self.settings = settings.clamped()
         self.profile = profile
         applyRates()
     }
@@ -68,92 +99,60 @@ final class SnowEmitterController {
         applyRates()
     }
 
-    private func addCell(
-        image: CGImage?,
-        birthRate: Float,
-        lifetime: Float,
-        velocity: CGFloat,
-        velocityRange: CGFloat,
-        scale: CGFloat,
-        scaleRange: CGFloat,
-        spin: CGFloat,
-        yAcceleration: CGFloat,
-        isFar: Bool
-    ) {
+    private func addCell(image: CGImage?, pattern: SnowflakePattern, depth: DepthSpec) {
         let cell = CAEmitterCell()
         cell.contents = image
-        cell.birthRate = birthRate
-        cell.lifetime = lifetime
-        cell.lifetimeRange = lifetime * 0.25
-        cell.velocity = velocity
-        cell.velocityRange = velocityRange
+        cell.birthRate = depth.birthRate
+        cell.lifetime = depth.lifetime
+        cell.lifetimeRange = depth.lifetime * 0.25
+        cell.velocity = depth.velocity
+        cell.velocityRange = depth.velocityRange
         cell.emissionLongitude = -.pi / 2
         cell.emissionRange = .pi / 5
         cell.xAcceleration = 0
-        cell.yAcceleration = yAcceleration
-        cell.scale = scale
-        cell.scaleRange = scaleRange
+        cell.yAcceleration = depth.yAcceleration
+        cell.scale = depth.scale
+        cell.scaleRange = depth.scaleRange
         cell.scaleSpeed = 0
         cell.alphaSpeed = -0.035
         cell.alphaRange = 0.25
-        cell.spin = spin
-        cell.spinRange = spin * 2.4
+        cell.spin = depth.spin
+        cell.spinRange = depth.spin * 2.4
         cell.contentsScale = 1
 
         builtCells.append(cell)
-        cells.append(CellEntry(cell: cell, baseBirthRate: birthRate, isFar: isFar))
+        cells.append(CellEntry(
+            cell: cell,
+            depthBirthRate: depth.birthRate,
+            baseScale: depth.scale,
+            baseScaleRange: depth.scaleRange,
+            isFar: depth.isFar,
+            pattern: pattern
+        ))
     }
 
     private func applyRates() {
         layer.speed = paused ? 0 : 1
         layer.birthRate = paused ? 0 : 1
 
-        let profileScale = Float(profile.snowBirthRateScale * intensity)
+        let selected = settings.snowflakePatterns.isEmpty ? SnowflakePattern.all : settings.snowflakePatterns
+        let share = Float(1.0 / Double(max(1, selected.count)))
+        let profileScale = Float(profile.snowBirthRateScale * settings.snowIntensity)
+        let sizeScale = CGFloat(settings.snowSize)
+
         for entry in cells {
+            entry.cell.scale = entry.baseScale * sizeScale
+            entry.cell.scaleRange = entry.baseScaleRange * sizeScale
+
             if paused {
+                entry.cell.birthRate = 0
+            } else if !selected.contains(entry.pattern) {
                 entry.cell.birthRate = 0
             } else if entry.isFar && !profile.includesFarSnowLayer {
                 entry.cell.birthRate = 0
             } else {
-                entry.cell.birthRate = entry.baseBirthRate * profileScale
+                entry.cell.birthRate = entry.depthBirthRate * share * profileScale
             }
         }
-    }
-
-    static func makeFlakeImage(diameter: Int, softness: CGFloat) -> CGImage? {
-        let size = max(4, diameter)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: nil,
-            width: size,
-            height: size,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-
-        context.clear(CGRect(x: 0, y: 0, width: size, height: size))
-        let center = CGPoint(x: CGFloat(size) / 2, y: CGFloat(size) / 2)
-        let radius = CGFloat(size) / 2
-        let coreAlpha = min(1, 0.45 + softness * 0.6)
-        let colors = [
-            CGColor(red: 1, green: 1, blue: 1, alpha: coreAlpha),
-            CGColor(red: 1, green: 1, blue: 1, alpha: coreAlpha * 0.45),
-            CGColor(red: 1, green: 1, blue: 1, alpha: 0)
-        ] as CFArray
-        let locations: [CGFloat] = [0, softness, 1]
-        guard let gradient = CGGradient(colorsSpace: colorSpace, colors: colors, locations: locations) else {
-            return nil
-        }
-        context.drawRadialGradient(
-            gradient,
-            startCenter: center,
-            startRadius: 0,
-            endCenter: center,
-            endRadius: radius,
-            options: []
-        )
-        return context.makeImage()
     }
 }

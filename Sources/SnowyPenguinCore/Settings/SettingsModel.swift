@@ -10,33 +10,84 @@ public enum FocusSnowBehavior: String, CaseIterable, Equatable, Hashable, Codabl
     case bare
 }
 
+/// Visual styles of falling snowflakes. The emitter draws a separate cell for every pattern,
+/// so users can enable any single pattern, any subset, or all of them at once.
+public enum SnowflakePattern: String, CaseIterable, Equatable, Hashable, Codable {
+    /// Soft round glowing flake.
+    case round
+    /// Six-pointed rounded star.
+    case star
+    /// Detailed six-armed dendrite crystal.
+    case crystal
+    /// Hollow hexagonal plate with spokes.
+    case hex
+    /// Four-pointed elongated sparkle.
+    case sparkle
+
+    public static let all: Set<SnowflakePattern> = Set(SnowflakePattern.allCases)
+}
+
 public struct SnowSettings: Equatable, Codable {
     public var snowIntensity: Double
     public var capSpeed: Double
     public var focusBehavior: FocusSnowBehavior
     public var penguinSize: Double
     public var batterySaverEnabled: Bool
+    /// Multiplier for snowflake size (0.5× … 2.0×).
+    public var snowSize: Double
+    /// Selected snowflake patterns. Never empty after `clamp()`; may contain all patterns.
+    public var snowflakePatterns: Set<SnowflakePattern>
 
     public static let snowIntensityRange: ClosedRange<Double> = 0.0...1.0
     public static let capSpeedRange: ClosedRange<Double> = 0.0...2.0
     public static let penguinSizeRange: ClosedRange<Double> = 32.0...96.0
+    public static let snowSizeRange: ClosedRange<Double> = 0.5...2.0
 
     public static let defaultSnowIntensity = 0.55
     public static let defaultCapSpeed = 0.5
     public static let defaultPenguinSize = 56.0
+    public static let defaultSnowSize = 1.0
+
+    private enum CodingKeys: String, CodingKey {
+        case snowIntensity
+        case capSpeed
+        case focusBehavior
+        case penguinSize
+        case batterySaverEnabled
+        case snowSize
+        case snowflakePatterns
+    }
 
     public init(
         snowIntensity: Double = SnowSettings.defaultSnowIntensity,
         capSpeed: Double = SnowSettings.defaultCapSpeed,
         focusBehavior: FocusSnowBehavior = .accumulate,
         penguinSize: Double = SnowSettings.defaultPenguinSize,
-        batterySaverEnabled: Bool = true
+        batterySaverEnabled: Bool = true,
+        snowSize: Double = SnowSettings.defaultSnowSize,
+        snowflakePatterns: Set<SnowflakePattern> = SnowflakePattern.all
     ) {
         self.snowIntensity = snowIntensity
         self.capSpeed = capSpeed
         self.focusBehavior = focusBehavior
         self.penguinSize = penguinSize
         self.batterySaverEnabled = batterySaverEnabled
+        self.snowSize = snowSize
+        self.snowflakePatterns = snowflakePatterns
+        clamp()
+    }
+
+    /// Tolerant decoding: settings saved by older versions (without the new keys) keep their old
+    /// values and receive defaults for snow size and patterns.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.snowIntensity = try container.decodeIfPresent(Double.self, forKey: .snowIntensity) ?? Self.defaultSnowIntensity
+        self.capSpeed = try container.decodeIfPresent(Double.self, forKey: .capSpeed) ?? Self.defaultCapSpeed
+        self.focusBehavior = try container.decodeIfPresent(FocusSnowBehavior.self, forKey: .focusBehavior) ?? .accumulate
+        self.penguinSize = try container.decodeIfPresent(Double.self, forKey: .penguinSize) ?? Self.defaultPenguinSize
+        self.batterySaverEnabled = try container.decodeIfPresent(Bool.self, forKey: .batterySaverEnabled) ?? true
+        self.snowSize = try container.decodeIfPresent(Double.self, forKey: .snowSize) ?? Self.defaultSnowSize
+        self.snowflakePatterns = try container.decodeIfPresent(Set<SnowflakePattern>.self, forKey: .snowflakePatterns) ?? SnowflakePattern.all
         clamp()
     }
 
@@ -44,6 +95,10 @@ public struct SnowSettings: Equatable, Codable {
         snowIntensity = min(max(snowIntensity, Self.snowIntensityRange.lowerBound), Self.snowIntensityRange.upperBound)
         capSpeed = min(max(capSpeed, Self.capSpeedRange.lowerBound), Self.capSpeedRange.upperBound)
         penguinSize = min(max(penguinSize, Self.penguinSizeRange.lowerBound), Self.penguinSizeRange.upperBound)
+        snowSize = min(max(snowSize, Self.snowSizeRange.lowerBound), Self.snowSizeRange.upperBound)
+        if snowflakePatterns.isEmpty {
+            snowflakePatterns = SnowflakePattern.all
+        }
     }
 
     public func clamped() -> SnowSettings {

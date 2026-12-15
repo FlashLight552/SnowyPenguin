@@ -6,42 +6,48 @@ struct SettingsView: View {
     @ObservedObject var store: SettingsStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            header
-            Divider()
-
-            if !store.accessibilityTrusted {
-                accessibilityCard
-            }
-
-            snowControls
-            focusBehaviorPicker
-            penguinControls
-            energyControls
-
-            Divider()
-
-            Button(role: .destructive) {
-                store.clearAllSnowmen()
-            } label: {
-                HStack {
-                    Image(systemName: "trash")
-                    Text("Прибрати всіх сніговиків")
-                    Spacer()
-                    if store.totalStructures > 0 {
-                        Text("\(store.totalStructures)")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Group {
+                    header
+                    Divider()
+                    if !store.accessibilityTrusted {
+                        accessibilityCard
                     }
                 }
-            }
-            .disabled(store.totalStructures == 0)
 
-            Divider()
-            statusFooter
+                snowControls
+                patternPicker
+                focusBehaviorPicker
+                penguinControls
+                energyControls
+
+                Divider()
+
+                Group {
+                    Button(role: .destructive) {
+                        store.clearAllSnowmen()
+                    } label: {
+                        HStack {
+                            Image(systemName: "trash")
+                            Text("Прибрати всіх сніговиків")
+                            Spacer()
+                            if store.totalStructures > 0 {
+                                Text("\(store.totalStructures)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(store.totalStructures == 0)
+
+                    Divider()
+                    statusFooter
+                }
+            }
+            .padding(16)
         }
-        .padding(16)
-        .frame(width: 360)
+        .frame(width: 380, height: 760)
     }
 
     private var header: some View {
@@ -102,6 +108,116 @@ struct SettingsView: View {
                 range: SnowSettings.capSpeedRange,
                 display: String(format: "×%.1f", store.settings.capSpeed)
             )
+            sliderRow(
+                title: "Розмір сніжинок",
+                value: $store.settings.snowSize,
+                range: SnowSettings.snowSizeRange,
+                display: "\(Int((store.settings.snowSize * 100).rounded()))%"
+            )
+        }
+    }
+
+    private var patternPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Патерни сніжинок")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(store.settings.snowflakePatterns.count) з \(SnowflakePattern.allCases.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Button("Усі") {
+                    store.settings.snowflakePatterns = SnowflakePattern.all
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .disabled(store.settings.snowflakePatterns.count == SnowflakePattern.allCases.count)
+                .help("Увімкнути всі патерни сніжинок")
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 6) {
+                ForEach(SnowflakePattern.allCases, id: \.self) { pattern in
+                    patternChip(pattern)
+                }
+            }
+            Text("Можна вибрати один патерн, будь-яку комбінацію або всі одразу; хоча б один лишається увімкненим.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func patternChip(_ pattern: SnowflakePattern) -> some View {
+        let selected = store.settings.snowflakePatterns.contains(pattern)
+        return Button {
+            togglePattern(pattern)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: patternSymbol(pattern))
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 14)
+                Text(patternTitle(pattern))
+                    .font(.caption.weight(selected ? .semibold : .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 12))
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05),
+                in: RoundedRectangle(cornerRadius: 7)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(selected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .help(patternHint(pattern))
+    }
+
+    private func togglePattern(_ pattern: SnowflakePattern) {
+        var selection = store.settings.snowflakePatterns
+        if selection.contains(pattern) {
+            // Keep at least one pattern enabled.
+            guard selection.count > 1 else { return }
+            selection.remove(pattern)
+        } else {
+            selection.insert(pattern)
+        }
+        store.settings.snowflakePatterns = selection
+    }
+
+    private func patternSymbol(_ pattern: SnowflakePattern) -> String {
+        switch pattern {
+        case .round: return "circle.fill"
+        case .star: return "star.fill"
+        case .crystal: return "snowflake"
+        case .hex: return "hexagon"
+        case .sparkle: return "sparkles"
+        }
+    }
+
+    private func patternTitle(_ pattern: SnowflakePattern) -> String {
+        switch pattern {
+        case .round: return "Круглі"
+        case .star: return "Зірочки"
+        case .crystal: return "Кристали"
+        case .hex: return "Стільники"
+        case .sparkle: return "Іскри"
+        }
+    }
+
+    private func patternHint(_ pattern: SnowflakePattern) -> String {
+        switch pattern {
+        case .round: return "М’які круглі сніжинки-кульки"
+        case .star: return "Шестипроменеві зірочки з м’яким сяйвом"
+        case .crystal: return "Деталізовані кристали-дендрити"
+        case .hex: return "Порожнисті шестикутні пластинки"
+        case .sparkle: return "Чотирипроменеві іскри"
         }
     }
 

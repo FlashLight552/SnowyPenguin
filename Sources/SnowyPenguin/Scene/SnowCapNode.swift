@@ -10,9 +10,10 @@ final class SnowCapNode: SKNode {
         super.init()
         isUserInteractionEnabled = false
 
-        shape.fillColor = NSColor(calibratedRed: 0.97, green: 0.985, blue: 1.0, alpha: 0.98)
-        shape.strokeColor = NSColor(calibratedRed: 0.72, green: 0.84, blue: 0.95, alpha: 0.9)
-        shape.lineWidth = 1.2
+        shape.fillColor = NSColor(calibratedRed: 0.97, green: 0.985, blue: 1.0, alpha: 0.97)
+        shape.strokeColor = NSColor(calibratedRed: 0.78, green: 0.88, blue: 0.98, alpha: 0.75)
+        shape.lineWidth = 1.1
+        shape.glowWidth = 2.6
         shape.lineJoin = .round
         shape.lineCap = .round
         shape.isAntialiased = true

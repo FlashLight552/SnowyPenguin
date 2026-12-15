@@ -19,7 +19,7 @@ final class SnowOverlayController {
     private var paused = true
     private var isVisible = false
 
-    init(screen: ScreenDescriptor, intensity: Double, profile: EnergyProfile) {
+    init(screen: ScreenDescriptor, settings: SnowSettings, profile: EnergyProfile) {
         self.screen = screen
         self.contentSize = CGSize(width: max(1, screen.frame.width), height: max(1, screen.frame.height))
         self.window = NSWindow(
@@ -28,7 +28,7 @@ final class SnowOverlayController {
             backing: .buffered,
             defer: false
         )
-        self.emitter = SnowEmitterController(size: contentSize, intensity: intensity, profile: profile)
+        self.emitter = SnowEmitterController(size: contentSize, settings: settings, profile: profile)
         configureWindow()
         configureLayers()
         // A fresh overlay starts paused; the coordinator's first applyStageState() decides whether to show it.
@@ -103,8 +103,8 @@ final class SnowOverlayController {
         maskLayer.path = path
     }
 
-    func apply(intensity: Double, profile: EnergyProfile) {
-        emitter.apply(intensity: intensity, profile: profile)
+    func apply(settings: SnowSettings, profile: EnergyProfile) {
+        emitter.apply(settings: settings, profile: profile)
     }
 
     func setPaused(_ paused: Bool) {

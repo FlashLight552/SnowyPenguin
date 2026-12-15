@@ -3,6 +3,11 @@ import Foundation
 
 /// A lightweight 1D height field describing a snow cap on a horizontal surface.
 /// `heights[i]` is the snow height in points at the cell centred at `(i + 0.5) * cellWidth`.
+///
+/// Snow settles with a smooth edge falloff: cells near the left/right ends of a window or Dock
+/// grow more slowly, so newly fallen snow forms gentle rounded shoulders instead of abrupt
+/// vertical cliffs at the surface edges. `makePath(baseY:)` additionally renders the profile
+/// as a smooth quadratic curve with tapered ends.
 public struct SnowCapHeightmap: Equatable {
     public private(set) var width: CGFloat
     public let cellWidth: CGFloat
@@ -25,6 +30,28 @@ public struct SnowCapHeightmap: Equatable {
     }
 
     public var sampleCount: Int { heights.count }
+
+    /// Width of the soft shoulder zone at each end of the surface.
+    public var edgeFeather: CGFloat {
+        min(34, width * 0.28)
+    }
+
+    /// 0 at the exact left/right edge, smoothly rising to 1 inside the surface.
+    public func edgeWeight(atX x: CGFloat) -> Float {
+        Self.smoothEdgeWeight(x: x, width: width, feather: edgeFeather)
+    }
+
+    private static func smoothEdgeWeight(x: CGFloat, width: CGFloat, feather: CGFloat) -> Float {
+        guard feather > 0.001 else { return 1 }
+        let left = smoothstep(Float(x / feather))
+        let right = smoothstep(Float((width - x) / feather))
+        return min(left, right)
+    }
+
+    private static func smoothstep(_ value: Float) -> Float {
+        let t = min(max(value, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
 
     /// Integral of the height field, in square points (height × horizontal width).
     public var snowArea: Float {
@@ -51,11 +78,16 @@ public struct SnowCapHeightmap: Equatable {
         return heights[lower] * (1 - t) + heights[upper] * t
     }
 
+    /// Accumulates snow. Cells in the soft-shoulder zones grow more slowly via `edgeWeight(atX:)`,
+    /// producing a smooth, rounded profile at both ends instead of sharp cut-offs.
     public mutating func accumulate(deltaTime: TimeInterval, rate: Float, ceiling: Float? = nil) {
         guard deltaTime > 0, rate != 0, !heights.isEmpty else { return }
         let limit = max(0, min(ceiling ?? maxHeight, maxHeight))
-        let delta = Float(deltaTime) * rate
+        let baseDelta = Float(deltaTime) * rate
         for index in heights.indices {
+            let centerX = min(width, (CGFloat(index) + 0.5) * cellWidth)
+            let weight = edgeWeight(atX: centerX)
+            let delta = baseDelta * weight
             heights[index] = min(limit, max(0, heights[index] + delta))
         }
     }
@@ -81,7 +113,7 @@ public struct SnowCapHeightmap: Equatable {
         for index in heights.indices {
             let centerX = (CGFloat(index) + 0.5) * cellWidth
             let distance = Float((centerX - x) / sigma)
-            let bump = amount * expf(-0.5 * distance * distance)
+            let bump = amount * expf(-0.5 * distance * distance) * edgeWeight(atX: centerX)
             heights[index] = min(maxHeight, max(0, heights[index] + bump))
         }
     }
@@ -130,11 +162,13 @@ public struct SnowCapHeightmap: Equatable {
         guard newCount != heights.count || clampedWidth != width else { return }
 
         let oldWidth = width
+        let newFeather = min(34, clampedWidth * 0.28)
         var newHeights = [Float](repeating: 0, count: newCount)
         for index in newHeights.indices {
             let newX = min(clampedWidth, (CGFloat(index) + 0.5) * cellWidth)
             let oldX = oldWidth * (newX / clampedWidth)
-            newHeights[index] = oldHeight(atX: oldX)
+            // Resampling a widened window must not create high snow right at the new ends.
+            newHeights[index] = oldHeight(atX: oldX) * Self.smoothEdgeWeight(x: newX, width: clampedWidth, feather: newFeather)
         }
         width = clampedWidth
         heights = newHeights
@@ -153,22 +187,49 @@ public struct SnowCapHeightmap: Equatable {
     }
 
     /// Builds the filled cap silhouette with the hard surface along `y = baseY`.
+    /// The top profile is a smooth quadratic curve through the sampled heights, with both ends
+    /// tapered down to the surface at `x = 0` and `x = width` (no vertical cliffs or sharp corners).
     public func makePath(baseY: CGFloat = 0) -> CGPath {
         let path = CGMutablePath()
         let widthPoints = width
-        guard widthPoints > 0 else { return path }
+        guard widthPoints > 0, !heights.isEmpty else { return path }
 
-        let points: [CGPoint] = heights.enumerated().map { index, height in
-            let centerX = min(widthPoints, (CGFloat(index) + 0.5) * cellWidth)
-            return CGPoint(x: centerX, y: baseY + CGFloat(height))
+        // Smooth sample points: zero at both ends, heightmap cells in between.
+        var points: [CGPoint] = [CGPoint(x: 0, y: baseY)]
+        let lastIndex = heights.count - 1
+        for index in heights.indices {
+            let centerX = (CGFloat(index) + 0.5) * cellWidth
+            guard centerX < widthPoints else { continue }
+            var height = heights[index]
+            if index == lastIndex {
+                // The last cell may extend beyond the surface edge; taper it linearly so the
+                // curve meets zero exactly at x = width instead of jumping.
+                let cellStart = CGFloat(index) * cellWidth
+                let fraction = max(0, min(1, (widthPoints - cellStart) / cellWidth))
+                height *= Float(fraction) * edgeWeight(atX: centerX)
+            }
+            points.append(CGPoint(x: centerX, y: baseY + CGFloat(height)))
         }
+        points.append(CGPoint(x: widthPoints, y: baseY))
 
         path.move(to: CGPoint(x: 0, y: baseY))
-        path.addLine(to: CGPoint(x: 0, y: baseY + CGFloat(heights.first ?? 0)))
-        for point in points {
-            path.addLine(to: point)
+        path.addLine(to: points[0])
+
+        if points.count >= 3 {
+            for index in 1..<(points.count - 1) {
+                let control = points[index]
+                let next = points[index + 1]
+                let mid = CGPoint(x: (control.x + next.x) / 2, y: (control.y + next.y) / 2)
+                path.addQuadCurve(to: mid, control: control)
+            }
+            let lastControl = points[points.count - 2]
+            path.addQuadCurve(to: points[points.count - 1], control: lastControl)
+        } else {
+            for point in points.dropFirst() {
+                path.addLine(to: point)
+            }
         }
-        path.addLine(to: CGPoint(x: widthPoints, y: baseY + CGFloat(heights.last ?? 0)))
+
         path.addLine(to: CGPoint(x: widthPoints, y: baseY))
         path.closeSubpath()
         return path

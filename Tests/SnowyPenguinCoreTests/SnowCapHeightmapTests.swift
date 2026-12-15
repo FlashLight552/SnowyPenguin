@@ -15,9 +15,39 @@ final class SnowCapHeightmapTests: XCTestCase {
         var map = SnowCapHeightmap(width: 40, cellWidth: 8, maxHeight: 30)
         map.accumulate(deltaTime: 2, rate: 10)
         XCTAssertEqual(map.peakHeight, 20, accuracy: 0.001)
-        XCTAssertEqual(map.snowArea, 20 * 8 * 5, accuracy: 0.01)
+        // The soft shoulder zones near x = 0 and x = width receive less snow than the interior.
+        XCTAssertLessThan(map.snowArea, 20 * 8 * 5)
+        XCTAssertGreaterThan(map.snowArea, 0)
         map.accumulate(deltaTime: 10, rate: 10)
         XCTAssertEqual(map.peakHeight, 30, accuracy: 0.001)
+    }
+
+    func testSnowSettlesSoftlyAtEdges() {
+        var map = SnowCapHeightmap(width: 200, cellWidth: 8)
+        map.accumulate(deltaTime: 10, rate: 2)
+
+        XCTAssertEqual(map.peakHeight, 20, accuracy: 0.001)
+        XCTAssertEqual(map.height(atX: 100), 20, accuracy: 0.001)
+        // No cliffs at the window edges: snow is barely there and grows smoothly inward.
+        XCTAssertLessThan(map.height(atX: 4), 4)
+        XCTAssertLessThan(map.height(atX: 195), 4)
+        XCTAssertLessThan(map.height(atX: 2), map.height(atX: 10))
+        XCTAssertLessThan(map.height(atX: 10), map.height(atX: 26))
+        XCTAssertEqual(map.height(atX: 36), 20, accuracy: 0.001)
+        XCTAssertGreaterThan(map.height(atX: 190), 0)
+    }
+
+    func testResamplingWidenedWindowKeepsSoftEdges() {
+        var map = SnowCapHeightmap(width: 100, cellWidth: 8)
+        map.accumulate(deltaTime: 5, rate: 4)
+        map.resample(toWidth: 300)
+        XCTAssertEqual(map.width, 300)
+        // New ends must not inherit tall snow from the middle of the old profile.
+        XCTAssertLessThan(map.height(atX: 4), 4)
+        XCTAssertLessThan(map.height(atX: 296), 4)
+        XCTAssertGreaterThan(map.height(atX: 150), 15)
+        XCTAssertGreaterThan(map.height(atX: 150), map.height(atX: 12))
+        XCTAssertGreaterThan(map.height(atX: 150), map.height(atX: 288))
     }
 
     func testMeltAndClear() {
@@ -39,7 +69,8 @@ final class SnowCapHeightmapTests: XCTestCase {
         let removed = map.removeSnow(atX: 80, radius: 16)
         XCTAssertGreaterThan(removed, 0)
         XCTAssertLessThan(map.height(atX: 80), 30)
-        XCTAssertEqual(map.height(atX: 158), 30, accuracy: 0.01)
+        XCTAssertEqual(map.height(atX: 124), 30, accuracy: 0.01)
+        XCTAssertLessThan(map.height(atX: 158), 5)
         XCTAssertEqual(map.removeSnow(atX: 500, radius: 16), 0)
     }
 

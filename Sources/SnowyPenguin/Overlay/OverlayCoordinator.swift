@@ -133,7 +133,7 @@ final class OverlayCoordinator {
     func applySettings(_ newSettings: SnowSettings) {
         settings = newSettings.clamped()
         for snow in snowControllers.values {
-            snow.apply(intensity: settings.snowIntensity, profile: energyProfile)
+            snow.apply(settings: settings, profile: energyProfile)
         }
         for stage in stages.values {
             stage.scene.applySettings(settings)
@@ -143,7 +143,7 @@ final class OverlayCoordinator {
     func applyEnergyProfile(_ profile: EnergyProfile) {
         energyProfile = profile
         for snow in snowControllers.values {
-            snow.apply(intensity: settings.snowIntensity, profile: profile)
+            snow.apply(settings: settings, profile: profile)
         }
         for stage in stages.values {
             stage.scene.applyEnergyProfile(profile)
@@ -201,7 +201,7 @@ final class OverlayCoordinator {
         sceneReasons.removeAll()
 
         for screen in screens {
-            let snow = SnowOverlayController(screen: screen, intensity: settings.snowIntensity, profile: energyProfile)
+            let snow = SnowOverlayController(screen: screen, settings: settings, profile: energyProfile)
             snowControllers[screen.id] = snow
 
             let stage = InteractiveOverlayController(screen: screen)

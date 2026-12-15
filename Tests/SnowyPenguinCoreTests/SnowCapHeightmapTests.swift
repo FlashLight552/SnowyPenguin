@@ -99,9 +99,24 @@ final class SnowCapHeightmapTests: XCTestCase {
         map.accumulate(deltaTime: 1, rate: 12)
         let path = map.makePath(baseY: 5)
         let bounds = path.boundingBoxOfPath
-        XCTAssertEqual(bounds.minX, 0, accuracy: 0.01)
-        XCTAssertEqual(bounds.maxX, 64, accuracy: 0.01)
-        XCTAssertEqual(bounds.minY, 5, accuracy: 0.01)
+        // The top profile peaks at the accumulated height; both ends drape softly over the
+        // corners like sand (small rounded overflow outside [0, width] and below baseY) instead
+        // of ending in a vertical cut.
         XCTAssertEqual(bounds.maxY, 17, accuracy: 0.01)
+        XCTAssertLessThan(bounds.minX, -1)
+        XCTAssertGreaterThan(bounds.maxX, 65)
+        XCTAssertGreaterThanOrEqual(bounds.minX, -12.01)
+        XCTAssertLessThanOrEqual(bounds.maxX, 76.01)
+        XCTAssertLessThan(bounds.minY, 5)
+        XCTAssertGreaterThanOrEqual(bounds.minY, 5 - 12.01)
+    }
+
+    func testEmptyHeightmapPathHasNoDrapeOrArea() {
+        let map = SnowCapHeightmap(width: 64, cellWidth: 8)
+        let path = map.makePath(baseY: 5)
+        let bounds = path.boundingBoxOfPath
+        XCTAssertEqual(bounds.height, 0, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(bounds.minX, 0)
+        XCTAssertLessThanOrEqual(bounds.maxX, 64)
     }
 }

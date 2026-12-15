@@ -64,4 +64,22 @@ final class ScreenGeometryTests: XCTestCase {
         XCTAssertEqual(dock?.dockRect, CGRect(x: 0, y: 0, width: 70, height: 900))
         XCTAssertEqual(dock?.ledgeWidth, 70)
     }
+
+    func testDockSnowRangeStaysInsideRoundedPlateEnds() {
+        // Typical bottom Dock: 660 pt wide, 72 pt tall, top ledge at y = 922.
+        let dock = DockGeometry(edge: .bottom, dockRect: CGRect(x: 470, y: 850, width: 660, height: 72))
+        XCTAssertEqual(dock.snowCornerInset, 26, accuracy: 0.001)
+        XCTAssertEqual(dock.snowRange.lowerBound, 496, accuracy: 0.001)
+        XCTAssertEqual(dock.snowRange.upperBound, 1104, accuracy: 0.001)
+        XCTAssertEqual(dock.snowWidth, 608, accuracy: 0.001)
+        // Snow range never touches or exceeds the rounded ends of the Dock plate.
+        XCTAssertGreaterThan(dock.snowRange.lowerBound, dock.xRange.lowerBound)
+        XCTAssertLessThan(dock.snowRange.upperBound, dock.xRange.upperBound)
+    }
+
+    func testNarrowDockSnowInsetScalesWithWidth() {
+        let dock = DockGeometry(edge: .right, dockRect: CGRect(x: 1380, y: 180, width: 60, height: 700))
+        XCTAssertEqual(dock.snowCornerInset, 9.6, accuracy: 0.001)
+        XCTAssertEqual(dock.snowWidth, 40.8, accuracy: 0.001)
+    }
 }

@@ -187,50 +187,109 @@ public struct SnowCapHeightmap: Equatable {
     }
 
     /// Builds the filled cap silhouette with the hard surface along `y = baseY`.
-    /// The top profile is a smooth quadratic curve through the sampled heights, with both ends
-    /// tapered down to the surface at `x = 0` and `x = width` (no vertical cliffs or sharp corners).
+    ///
+    /// The top profile is a smooth quadratic curve through the sampled heights. Instead of ending
+    /// in a vertical cut at the window ends, the snow behaves like sand at a table edge: a thin,
+    /// rounded lobe slips a few points over each top corner and droops softly downward (`outset`
+    /// and `drop` adapt to the snow amount near that edge). `edgeWeight` already thins the height
+    /// field toward the ends, so these corner lobes stay small and blend into the snow cap.
     public func makePath(baseY: CGFloat = 0) -> CGPath {
         let path = CGMutablePath()
         let widthPoints = width
         guard widthPoints > 0, !heights.isEmpty else { return path }
 
-        // Smooth sample points: zero at both ends, heightmap cells in between.
-        var points: [CGPoint] = [CGPoint(x: 0, y: baseY)]
+        let hasSnow = peakHeight > 0.05
+        let firstHeight = heights.first ?? 0
+        let lastHeight = heights.last ?? 0
+        let innerEdge: Float = heights.count > 1 ? min(heights[1], heights[heights.count - 2]) * 0.72 : 0
+        let nearEdge = CGFloat(max(firstHeight, max(lastHeight, innerEdge)))
+
+        // Sand-like drape at the top corners: a small rounded overflow instead of a hard cut.
+        let outset: CGFloat = hasSnow ? min(12, 3.5 + nearEdge * 0.38) : 0
+        let drop: CGFloat = hasSnow ? min(12, 2.0 + nearEdge * 0.48) : 0
+
+        let leftJoin = CGPoint(x: 0, y: baseY + CGFloat(firstHeight))
+        let rightJoin = CGPoint(x: widthPoints, y: baseY + CGFloat(lastHeight))
+
+        var top: [CGPoint] = []
+
+        if outset > 0 {
+            let steps = 6
+            for step in 0..<steps {
+                let t = CGFloat(step) / CGFloat(steps)
+                let eased = CGFloat(Self.smoothstep(Float(t)))
+                top.append(CGPoint(
+                    x: -outset * (1 - t),
+                    y: (baseY - drop) + (drop + CGFloat(firstHeight)) * eased
+                ))
+            }
+        }
+
+        top.append(leftJoin)
+
         let lastIndex = heights.count - 1
         for index in heights.indices {
             let centerX = (CGFloat(index) + 0.5) * cellWidth
-            guard centerX < widthPoints else { continue }
+            guard centerX > 0.01, centerX < widthPoints - 0.01 else { continue }
             var height = heights[index]
             if index == lastIndex {
-                // The last cell may extend beyond the surface edge; taper it linearly so the
-                // curve meets zero exactly at x = width instead of jumping.
                 let cellStart = CGFloat(index) * cellWidth
                 let fraction = max(0, min(1, (widthPoints - cellStart) / cellWidth))
                 height *= Float(fraction) * edgeWeight(atX: centerX)
             }
-            points.append(CGPoint(x: centerX, y: baseY + CGFloat(height)))
+            top.append(CGPoint(x: centerX, y: baseY + CGFloat(height)))
         }
-        points.append(CGPoint(x: widthPoints, y: baseY))
 
-        path.move(to: CGPoint(x: 0, y: baseY))
-        path.addLine(to: points[0])
+        top.append(rightJoin)
 
-        if points.count >= 3 {
-            for index in 1..<(points.count - 1) {
-                let control = points[index]
-                let next = points[index + 1]
+        if outset > 0 {
+            let steps = 6
+            for step in stride(from: steps - 1, through: 0, by: -1) {
+                let t = CGFloat(step) / CGFloat(steps)
+                let eased = CGFloat(Self.smoothstep(Float(t)))
+                top.append(CGPoint(
+                    x: widthPoints + outset * (1 - t),
+                    y: (baseY - drop) + (drop + CGFloat(lastHeight)) * eased
+                ))
+            }
+        }
+
+        guard let start = top.first, let end = top.last else { return path }
+        path.move(to: start)
+
+        if top.count >= 3 {
+            for index in 1..<(top.count - 1) {
+                let control = top[index]
+                let next = top[index + 1]
                 let mid = CGPoint(x: (control.x + next.x) / 2, y: (control.y + next.y) / 2)
                 path.addQuadCurve(to: mid, control: control)
             }
-            let lastControl = points[points.count - 2]
-            path.addQuadCurve(to: points[points.count - 1], control: lastControl)
+            path.addQuadCurve(to: end, control: top[top.count - 2])
         } else {
-            for point in points.dropFirst() {
+            for point in top.dropFirst() {
                 path.addLine(to: point)
             }
         }
 
-        path.addLine(to: CGPoint(x: widthPoints, y: baseY))
+        // Underside of the right corner lobe back to the hard surface.
+        if outset > 0 {
+            path.addQuadCurve(
+                to: CGPoint(x: widthPoints, y: baseY),
+                control: CGPoint(x: widthPoints + outset * 0.55, y: baseY - drop * 0.16)
+            )
+        } else {
+            path.addLine(to: CGPoint(x: widthPoints, y: baseY))
+        }
+
+        path.addLine(to: CGPoint(x: 0, y: baseY))
+
+        // Underside of the left corner lobe.
+        if outset > 0 {
+            path.addQuadCurve(
+                to: start,
+                control: CGPoint(x: -outset * 0.55, y: baseY - drop * 0.16)
+            )
+        }
         path.closeSubpath()
         return path
     }

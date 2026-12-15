@@ -48,6 +48,23 @@ public struct DockGeometry: Equatable {
     public var ledgeWidth: CGFloat {
         max(0, xRange.upperBound - xRange.lowerBound)
     }
+
+    /// Inset from the rounded ends of the Dock plate. Snow caps, snowmen and the penguin stay
+    /// inside `snowRange`, so snow never hangs over the rounded corners of the Dock bar.
+    public var snowCornerInset: CGFloat {
+        min(26, max(0, ledgeWidth * 0.16))
+    }
+
+    public var snowRange: ClosedRange<CGFloat> {
+        let inset = snowCornerInset
+        let lower = xRange.lowerBound + inset
+        let upper = max(lower, xRange.upperBound - inset)
+        return lower...upper
+    }
+
+    public var snowWidth: CGFloat {
+        max(1, snowRange.upperBound - snowRange.lowerBound)
+    }
 }
 
 public enum ScreenGeometry {

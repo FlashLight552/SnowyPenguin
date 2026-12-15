@@ -342,9 +342,9 @@ final class OverlayCoordinator {
             add(SurfaceLayout(
                 id: .dock(screenID: target.id),
                 screenID: target.id,
-                baseX: dock.xRange.lowerBound,
+                baseX: dock.snowRange.lowerBound,
                 topY: dock.ledgeY,
-                width: dock.ledgeWidth,
+                width: dock.snowWidth,
                 isLive: true
             ))
         }
@@ -372,9 +372,9 @@ final class OverlayCoordinator {
             add(SurfaceLayout(
                 id: surface,
                 screenID: screen.id,
-                baseX: dock.xRange.lowerBound,
+                baseX: dock.snowRange.lowerBound,
                 topY: dock.ledgeY,
-                width: dock.ledgeWidth,
+                width: dock.snowWidth,
                 isLive: false
             ))
         }

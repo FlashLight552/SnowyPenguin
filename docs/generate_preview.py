@@ -9,7 +9,7 @@ import math
 import random
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 S = 2
 W, H = 1600, 1000
@@ -29,6 +29,11 @@ def sc(v: float) -> int:
 
 def font(size: float, bold: bool = False) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(str(BOLD if bold else REGULAR), sc(size))
+
+
+def smooth(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
 
 
 def rgba(c, a=None):
@@ -310,26 +315,50 @@ text(draw, CX + 32, WIN_B - 44, "Активне вікно · сніг вирі�
 # ----------------------------------------------------------------------------- snow cap on active window top
 cap_layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
 cd = ImageDraw.Draw(cap_layer, "RGBA")
-xs = [x for x in range(WIN_L - 4, WIN_R + 5, 4)]
-top_pts = [(x, WIN_T + 2 - cap_profile(x, seed=7)) for x in xs]
-poly = [(WIN_L - 4, WIN_T + 4)] + top_pts + [(WIN_R + 4, WIN_T + 4)]
-# shadow under the cap
+WIN_BASE = WIN_T + 2
+
+
+def window_cap_height(x):
+    w = WIN_R - WIN_L
+    u = x - WIN_L
+    if u < 0 or u > w:
+        return 0.0
+    edge = max(0.0, smooth(u / 82.0) * smooth((w - u) / 82.0))
+    return edge * (cap_profile(x, seed=7) * 0.92 + 2.0)
+
+
+def window_cap_surface(x):
+    return WIN_BASE - window_cap_height(x)
+
+
+top_pts = [(x, window_cap_surface(x)) for x in range(WIN_L, WIN_R + 1, 4)]
+poly = [(WIN_L, WIN_BASE + 3)] + top_pts + [(WIN_R, WIN_BASE + 3)]
+# Rounded sand-like overflow lobes at both top corners: the snow does not end in a cut, it
+# spills softly over the corner and droops a little outside the window side.
+for cx0 in (WIN_L + 8, WIN_R - 8):
+    cd.ellipse([sc(cx0 - 24), sc(WIN_BASE - 21), sc(cx0 + 24), sc(WIN_BASE + 33)], fill=(247, 251, 255, 252))
+cd.polygon([(sc(x), sc(y)) for x, y in poly], fill=(247, 251, 255, 252))
+for x in range(WIN_L + 8, WIN_R - 7, 4):
+    h = window_cap_height(x)
+    if h > 2.5:
+        cd.rectangle([sc(x), sc(WIN_BASE - max(1.5, h * 0.16)), sc(x + 4), sc(WIN_BASE + 1)], fill=(214, 230, 250, 130))
+# Clip all snow inside the active window rectangle: above the top edge is kept, plus the
+# corner lobes outside the left/right sides; nothing is painted over the window body.
+mask = Image.new("L", base.size, 255)
+md = ImageDraw.Draw(mask)
+md.rectangle([sc(WIN_L + 1), sc(WIN_BASE + 1), sc(WIN_R - 1), sc(WIN_B + 4)], fill=0)
+cap_layer.putalpha(ImageChops.multiply(cap_layer.getchannel("A"), mask))
 sh = Image.new("RGBA", base.size, (0, 0, 0, 0))
 shd = ImageDraw.Draw(sh, "RGBA")
-shd.polygon([(sc(x), sc(y + 7)) for x, y in poly], fill=(29, 48, 86, 95))
+shd.polygon([(sc(x), sc(y + 7)) for x, y in poly], fill=(29, 48, 86, 90))
 base.alpha_composite(sh.filter(ImageFilter.GaussianBlur(sc(5))))
-cd.polygon([(sc(x), sc(y)) for x, y in poly], fill=(247, 251, 255, 252))
-# subtle blue underside
-for x in range(WIN_L - 2, WIN_R + 2, 4):
-    h = cap_profile(x, seed=7)
-    cd.rectangle([sc(x), sc(WIN_T + 3 - max(2, h * 0.18)), sc(x + 4), sc(WIN_T + 3)], fill=(214, 230, 250, 150))
-cd.line([(sc(x), sc(y)) for x, y in top_pts], fill=(190, 213, 242, 255), width=sc(2.2), joint="curve")
 base = Image.alpha_composite(base, cap_layer)
 draw = ImageDraw.Draw(base, "RGBA")
+line(draw, top_pts, (190, 213, 242, 235), width=2.1)
 
 
 def cap_surface(x, seed=7):
-    return WIN_T + 2 - cap_profile(x, seed=seed)
+    return window_cap_surface(x)
 
 
 # ----------------------------------------------------------------------------- snowman drawing
@@ -514,28 +543,30 @@ for _, col, kind in icons:
 line(draw, [(1050, 936), (1050, 980)], (255, 255, 255, 70), width=1.3)
 dock_icon(1084, 956, 54, (110, 124, 150), kind="trash")
 
-# Dock snow cap (lives on the top edge of the Dock)
+# Dock snow cap: constrained to the flat part of the Dock's top edge, inset from the rounded
+# ends of the bar so snow never spills over the half-round plate.
+DX1, DX2 = 499, 1101
 dock_cap = Image.new("RGBA", base.size, (0, 0, 0, 0))
-dcd = ImageDraw.Draw(dock_cap, "RGBA")
-dxs = list(range(466, 1136, 4))
+dxs = list(range(DX1, DX2 + 1, 4))
 
 
 def dock_cap_height(x):
-    bumps = [(560, 16, 55), (760, 12, 48), (900, 22, 52), (1070, 14, 46)]
-    v = 8 + 4 * math.sin((x - 466) / 46.0) + 2.5 * math.sin((x - 466) / 17.0 + 1.2)
+    if x <= DX1 or x >= DX2:
+        return 0.0
+    bumps = [(560, 15, 52), (735, 11, 44), (890, 20, 50), (1045, 12, 42)]
+    v = 7 + 3.2 * math.sin((x - DX1) / 44.0) + 2.0 * math.sin((x - DX1) / 16.0 + 1.2)
     for bx, bh, bw in bumps:
         v += bh * math.exp(-((x - bx) / bw) ** 2)
-    taper = min(1.0, (x - 464) / 34.0, (1136 - x) / 34.0)
-    return max(0.0, v * max(0.0, taper))
+    edge = smooth((x - DX1) / 38.0) * smooth((DX2 - x) / 38.0)
+    return max(0.0, v * edge)
 
 
-dtops = [(x, 925 - dock_cap_height(x)) for x in dxs]
-dpoly = [(466, 928)] + dtops + [(1136, 928)]
-shd = ImageDraw.Draw(dock_cap, "RGBA")
-sh_poly = Image.new("RGBA", base.size, (0, 0, 0, 0))
-shpd = ImageDraw.Draw(sh_poly, "RGBA")
-shpd.polygon([(sc(x), sc(y + 5)) for x, y in dpoly], fill=(20, 36, 70, 90))
-base = Image.alpha_composite(base, sh_poly.filter(ImageFilter.GaussianBlur(sc(4))))
+dock_shadow = Image.new("RGBA", base.size, (0, 0, 0, 0))
+dsd = ImageDraw.Draw(dock_shadow, "RGBA")
+dtops = [(x, 926 - dock_cap_height(x)) for x in dxs]
+dpoly = [(DX1, 927)] + dtops + [(DX2, 927)]
+dsd.polygon([(sc(x), sc(y + 4)) for x, y in dpoly], fill=(20, 36, 70, 80))
+base = Image.alpha_composite(base, dock_shadow.filter(ImageFilter.GaussianBlur(sc(4))))
 dcd = ImageDraw.Draw(dock_cap, "RGBA")
 dcd.polygon([(sc(x), sc(y)) for x, y in dpoly], fill=(246, 251, 255, 250))
 dcd.line([(sc(x), sc(y)) for x, y in dtops], fill=(186, 210, 240, 255), width=sc(2.0), joint="curve")

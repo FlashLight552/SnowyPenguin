@@ -534,8 +534,8 @@ final class OverlayCoordinator {
             guard let frame = backgroundFrames[token] else { continue }
             guard let screen = ScreenGeometry.screen(containing: frame, screens: screens) else { continue }
             let hostDock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen)
-            guard let segments = trimmedWindowSegments(initial: nil, frame: frame, screen: screen, dock: hostDock),
-                  segments?.isEmpty != true else { continue }
+            let segments = trimmedWindowSegments(initial: nil, frame: frame, screen: screen, dock: hostDock)
+            if let segments, segments.isEmpty { continue }
             add(SurfaceLayout(
                 id: .window(token),
                 screenID: screen.id,

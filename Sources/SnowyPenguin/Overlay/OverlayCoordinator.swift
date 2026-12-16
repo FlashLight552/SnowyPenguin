@@ -15,6 +15,7 @@ final class OverlayCoordinator {
     private var sceneReasons: [UInt32: InteractionReasons] = [:]
 
     private var activeWindow: ActiveWindowSnapshot?
+    private var backgroundWindows: [VisibleWindowSnapshot] = []
     private var dockGeometries: [UInt32: DockGeometry] = [:]
     private var lastDockGeometries: [UInt32: DockGeometry] = [:]
     /// Latest known AppKit-global frame for every window that is active or carries structures.
@@ -35,6 +36,8 @@ final class OverlayCoordinator {
     var onPinnedTokensChanged: ((Set<WindowToken>) -> Void)?
     /// (total placed structures, completed snowmen)
     var onStructureCountsChanged: ((Int, Int) -> Void)?
+    /// Shared context menu provider (penguin right-click); supplied by AppDelegate.
+    var contextMenuProvider: (() -> NSMenu?)?
 
     init(settings: SnowSettings = SnowSettings()) {
         self.settings = settings.clamped()
@@ -114,6 +117,21 @@ final class OverlayCoordinator {
             lastDockGeometries[id] = geometry
         }
         recomputeGeometry()
+    }
+
+    func handleVisibleBackgroundWindows(_ snapshots: [VisibleWindowSnapshot]) {
+        backgroundWindows = snapshots
+        recomputeGeometry()
+    }
+
+    func triggerPenguinCommand(_ command: PenguinMenuCommand) {
+        let stage: InteractiveOverlayController?
+        if let targetScreenID, let targetStage = stages[targetScreenID] {
+            stage = targetStage
+        } else {
+            stage = stages.values.first
+        }
+        stage?.scene.triggerMenuCommand(command)
     }
 
     func handlePinnedWindowUpdate(_ snapshot: PinnedWindowSnapshot) {
@@ -216,6 +234,10 @@ final class OverlayCoordinator {
             stage.scene.onStructuresChanged = { [weak self] in
                 self?.sceneStructuresDidChange()
             }
+            stage.contextMenuProvider = { [weak self] in
+                guard let self else { return nil }
+                return self.contextMenuProvider?()
+            }
             stages[screenID] = stage
         }
 
@@ -272,6 +294,30 @@ final class OverlayCoordinator {
             lastSnowmanCount = snowmen
             onStructureCountsChanged?(total, snowmen)
         }
+    }
+
+    private func framesNearlyEqual(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat) -> Bool {
+        abs(lhs.minX - rhs.minX) <= tolerance &&
+        abs(lhs.minY - rhs.minY) <= tolerance &&
+        abs(lhs.width - rhs.width) <= tolerance &&
+        abs(lhs.height - rhs.height) <= tolerance
+    }
+
+    private func matchingFrozenToken(for frame: CGRect, pid: Int32, among tokens: Set<WindowToken>) -> WindowToken? {
+        var best: WindowToken?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for token in tokens where token.pid == pid {
+            guard let tracked = windowFrames[token] else { continue }
+            let distance = abs(tracked.minX - frame.minX) +
+                abs(tracked.minY - frame.minY) +
+                abs(tracked.width - frame.width) +
+                abs(tracked.height - frame.height)
+            if distance < bestDistance {
+                bestDistance = distance
+                best = token
+            }
+        }
+        return bestDistance <= 60 ? best : nil
     }
 
     private func recomputeGeometry() {
@@ -331,17 +377,18 @@ final class OverlayCoordinator {
                 id: .window(activeWindow.token),
                 screenID: screen.id,
                 baseX: activeWindow.frame.minX,
-                topY: activeWindow.frame.maxY,
+                topY: min(activeWindow.frame.maxY, screen.visibleFrame.maxY),
                 width: activeWindow.frame.width,
                 isLive: true
             ))
         }
 
-        // Persistent Dock on the target display (auto-hidden Dock reports no geometry).
-        if let target = activeTarget, let dock = dockGeometries[target.id] {
+        // Persistent Dock surface for every connected display (auto-hidden Dock reports no geometry).
+        for screen in screens {
+            guard let dock = dockGeometries[screen.id] ?? lastDockGeometries[screen.id] else { continue }
             add(SurfaceLayout(
-                id: .dock(screenID: target.id),
-                screenID: target.id,
+                id: .dock(screenID: screen.id),
+                screenID: screen.id,
                 baseX: dock.snowRange.lowerBound,
                 topY: dock.ledgeY,
                 width: dock.snowWidth,
@@ -349,33 +396,59 @@ final class OverlayCoordinator {
             ))
         }
 
-        // Frozen window surfaces that still carry snow structures after losing focus.
+        // Visible background windows: live snow caps only on their uncovered top-edge segments.
         let neededWindowTokens = Set(structureSurfaces.compactMap { $0.windowToken })
-        for token in neededWindowTokens where token != activeToken {
+        let frozenTokens = neededWindowTokens.filter { $0 != activeToken }
+        var includedWindowTokens: Set<WindowToken> = []
+
+        for snapshot in backgroundWindows {
+            guard let host = screens.first(where: { $0.id == snapshot.screenID }) else { continue }
+
+            // Skip the focused window itself; it already has the active-window surface above.
+            if let active = activeWindow,
+               snapshot.token.pid == active.token.pid,
+               framesNearlyEqual(snapshot.frame, active.frame, tolerance: 28) {
+                continue
+            }
+
+            // If a pinned/frozen window with structures matches this background window, reuse its
+            // token so snowmen stay anchored to the same live surface.
+            let token: WindowToken
+            if let frozen = matchingFrozenToken(for: snapshot.frame, pid: snapshot.token.pid, among: frozenTokens) {
+                token = frozen
+            } else {
+                token = snapshot.token
+            }
+            guard !includedWindowTokens.contains(token) else { continue }
+            includedWindowTokens.insert(token)
+
+            let segments = snapshot.visibleSegments
+            guard !segments.isEmpty else { continue }
+            add(SurfaceLayout(
+                id: .window(token),
+                screenID: host.id,
+                baseX: snapshot.frame.minX,
+                topY: min(snapshot.frame.maxY, host.visibleFrame.maxY),
+                width: snapshot.frame.width,
+                isLive: true,
+                isBackground: true,
+                visibleXSegments: segments
+            ))
+        }
+
+        // Frozen window surfaces that still carry snow structures after losing focus and were not
+        // present in the visible background snapshot list.
+        for token in frozenTokens where !includedWindowTokens.contains(token) {
             guard let frame = windowFrames[token] else { continue }
             guard let screen = ScreenGeometry.screen(containing: frame, screens: screens) else { continue }
             add(SurfaceLayout(
                 id: .window(token),
                 screenID: screen.id,
                 baseX: frame.minX,
-                topY: frame.maxY,
+                topY: min(frame.maxY, screen.visibleFrame.maxY),
                 width: frame.width,
-                isLive: false
-            ))
-        }
-
-        // Frozen Dock surfaces that still carry structures on non-target displays.
-        for surface in structureSurfaces {
-            guard case .dock(let screenID) = surface, screenID != targetScreenID else { continue }
-            guard let screen = screens.first(where: { $0.id == screenID }) else { continue }
-            guard let dock = dockGeometries[screenID] ?? lastDockGeometries[screenID] else { continue }
-            add(SurfaceLayout(
-                id: surface,
-                screenID: screen.id,
-                baseX: dock.snowRange.lowerBound,
-                topY: dock.ledgeY,
-                width: dock.snowWidth,
-                isLive: false
+                isLive: false,
+                isBackground: true
             ))
         }
 

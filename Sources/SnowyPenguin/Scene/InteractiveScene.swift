@@ -19,19 +19,24 @@ private final class SurfaceRuntime {
     var localY: CGFloat
     var width: CGFloat
     var isLive: Bool
+    var isBackground: Bool
+    /// Visible local x segments for background windows; nil means the whole top edge is open.
+    var visibleSegments: [ClosedRange<CGFloat>]?
     var heightmap: SnowCapHeightmap
     let capNode: SnowCapNode
     var dirty = true
     var forceRedraw = true
     var lastRedrawTime: TimeInterval = -10
 
-    init(id: SnowSurfaceID, layout: SurfaceLayout, localX: CGFloat, localY: CGFloat, width: CGFloat, heightmap: SnowCapHeightmap, capNode: SnowCapNode) {
+    init(id: SnowSurfaceID, layout: SurfaceLayout, localX: CGFloat, localY: CGFloat, width: CGFloat, heightmap: SnowCapHeightmap, capNode: SnowCapNode, visibleSegments: [ClosedRange<CGFloat>]?) {
         self.id = id
         self.layout = layout
         self.localX = localX
         self.localY = localY
         self.width = width
         self.isLive = layout.isLive
+        self.isBackground = layout.isBackground
+        self.visibleSegments = visibleSegments
         self.heightmap = heightmap
         self.capNode = capNode
     }
@@ -111,6 +116,12 @@ private struct PenguinRelocation {
     let duration: TimeInterval
 }
 
+private struct PenguinPointerDown {
+    let startPoint: CGPoint
+    let grabOffset: CGVector
+    var didGrab: Bool
+}
+
 private final class PenguinRuntime {
     let node: PenguinNode
     var fsm = PenguinStateMachine()
@@ -123,7 +134,19 @@ private final class PenguinRuntime {
     var fallVelocity: CGVector = .zero
     var fallLandingSurface: SnowSurfaceID?
     var fallLandingX: CGFloat = 0
+    var fallStartY: CGFloat = 0
+    var fallStartVelocityY: CGFloat = 0
     var isBodyFalling = false
+    var isWalking = false
+    var lastState: PenguinState = .idle
+    var buriedSurface: SnowSurfaceID?
+    var autonomousCooldown: TimeInterval = 3.5
+    var nervousCooldown: TimeInterval = 0
+    var shakingCooldown: TimeInterval = 5.0
+    var buildStageTimer: TimeInterval = 0
+    var trailTimer: TimeInterval = 0
+    var fxTimer: TimeInterval = 0
+    var dragSamples: [PointerSample] = []
 
     init(size: Double) {
         self.node = PenguinNode(size: size)
@@ -164,6 +187,8 @@ final class InteractiveScene: SKScene {
 
     private var penguin: PenguinRuntime?
     private var penguinEnabled = false
+    private var penguinPointerDown: PenguinPointerDown?
+    private var penguinDragSamples: [PointerSample] = []
 
     private var assemblyTimeLeft: TimeInterval = 0
     private var snowmanInteractionTimeLeft: TimeInterval = 0
@@ -171,6 +196,13 @@ final class InteractiveScene: SKScene {
 
     private let projectileGravity: CGFloat = 900
     private let fallGravity: CGFloat = 1000
+
+    /// Scene-local y of the bottom of the top menu bar; caps, snowmen and the penguin are clipped
+    /// to stay below it so snow never draws over the menu bar.
+    private var topClipLocalY: CGFloat {
+        let localTop = screen.visibleFrame.maxY - screen.frame.minY
+        return min(size.height, max(1, localTop))
+    }
 
     init(screen: ScreenDescriptor) {
         self.screen = screen
@@ -219,12 +251,18 @@ final class InteractiveScene: SKScene {
 
     /// Cancels transient pointer/projectile state on full pause while keeping snow caps and snowmen.
     func suspendInteractions() {
+        if let penguin, case .grabbed = penguin.fsm.state {
+            applyPenguinEffects(penguin.fsm.handle(.released(startY: penguin.position.y, velocityY: 0)))
+        }
         if let held = heldBall {
             held.node.removeFromParent()
             heldBall = nil
         }
         pointerSamples.removeAll()
+        penguinPointerDown = nil
+        penguinDragSamples.removeAll()
         hideAllSnapHighlights(except: nil)
+        hideAllGhostPreviews()
         for projectile in projectiles {
             projectile.node.removeFromParent()
         }
@@ -265,7 +303,8 @@ final class InteractiveScene: SKScene {
     }
 
     private func updateWorldMask() {
-        let bounds = CGRect(origin: .zero, size: size)
+        // The world layer is clipped to the area below the menu bar as well.
+        let bounds = CGRect(x: 0, y: 0, width: size.width, height: topClipLocalY)
         let path = CGMutablePath()
 
         guard let hole = holeLocalRect,
@@ -279,6 +318,11 @@ final class InteractiveScene: SKScene {
         }
 
         let clipped = hole.intersection(bounds)
+        guard !clipped.isNull, clipped.width > 0.5, clipped.height > 0.5 else {
+            path.addRect(bounds)
+            worldMaskNode.path = path
+            return
+        }
         // SKShapeNode has no even-odd fill rule, so the crop mask is built from four
         // non-overlapping rectangles forming a rectangular ring around the active window.
         let left = CGRect(x: bounds.minX, y: bounds.minY, width: max(0, clipped.minX - bounds.minX), height: bounds.height)
@@ -329,6 +373,18 @@ final class InteractiveScene: SKScene {
         rebuildInteractiveBounds()
     }
 
+    private func localVisibleSegments(for layout: SurfaceLayout) -> [ClosedRange<CGFloat>]? {
+        guard let global = layout.visibleXSegments else { return nil }
+        let width = max(1, layout.width)
+        let local: [ClosedRange<CGFloat>] = global.compactMap { segment in
+            let lower = max(0, segment.lowerBound - layout.baseX)
+            let upper = min(width, segment.upperBound - layout.baseX)
+            guard upper - lower > 0.5 else { return nil }
+            return lower...upper
+        }.sorted { $0.lowerBound < $1.lowerBound }
+        return local
+    }
+
     private func addSurface(id: SnowSurfaceID, layout: SurfaceLayout) {
         let width = max(1, layout.width)
         let heightmap = SnowCapHeightmap(width: width)
@@ -342,7 +398,8 @@ final class InteractiveScene: SKScene {
             localY: localY,
             width: width,
             heightmap: heightmap,
-            capNode: capNode
+            capNode: capNode,
+            visibleSegments: localVisibleSegments(for: layout)
         )
         capNode.position = CGPoint(x: localX, y: localY)
         capNode.update(heightmap: heightmap)
@@ -351,19 +408,78 @@ final class InteractiveScene: SKScene {
     }
 
     private func updateSurface(_ runtime: SurfaceRuntime, layout: SurfaceLayout) {
+        let oldLocalX = runtime.localX
+        let oldLocalY = runtime.localY
+        let oldVisibleSegments = runtime.visibleSegments
+        let oldWidth = runtime.width
+
         runtime.layout = layout
         runtime.localX = layout.baseX - screen.frame.minX
         runtime.localY = layout.topY - screen.frame.minY
         runtime.width = max(1, layout.width)
         runtime.isLive = layout.isLive
+        runtime.isBackground = layout.isBackground
+        runtime.visibleSegments = localVisibleSegments(for: layout)
+
+        let deltaX = runtime.localX - oldLocalX
+        let deltaY = runtime.localY - oldLocalY
+        let movedDistance = hypot(deltaX, deltaY)
+        let resized = abs(oldWidth - runtime.width) > 0.5
 
         if abs(runtime.heightmap.width - runtime.width) > 0.5 {
             runtime.heightmap.resample(toWidth: runtime.width)
         }
+
+        var heightmapChanged = resized
+        var removedByTruncate: Float = 0
+
+        // Background window top edges: snow in newly covered/occluded segments is truncated.
+        if let segments = runtime.visibleSegments, segments != oldVisibleSegments {
+            removedByTruncate = runtime.heightmap.truncate(outside: segments)
+            if removedByTruncate > 0.001 {
+                heightmapChanged = true
+            }
+        } else if runtime.visibleSegments == nil, oldVisibleSegments != nil {
+            // Edge became fully visible again; nothing to truncate.
+        }
+
+        // Window dragging: shed snow proportionally to movement distance/speed and emit light
+        // falling particles along the surface. Structures and penguin move immediately.
+        if case .window = runtime.id, movedDistance > 0.35 {
+            let estimatedSpeed = movedDistance * 30
+            let removed = runtime.heightmap.shed(windowDistance: movedDistance, speed: estimatedSpeed)
+            if removed > 0.001 {
+                heightmapChanged = true
+                let particleCount = min(5, max(1, Int(movedDistance / 10)))
+                spawnWindowEdgeShedParticles(runtime: runtime, count: particleCount)
+            }
+            if let penguin, penguin.ledge?.surface == runtime.id, !penguin.isBodyFalling {
+                // Keep the penguin glued to its moving window without waiting for the next tick.
+                penguin.position.x += deltaX
+                penguin.position.y += deltaY
+                penguin.node.position = penguin.position
+            }
+        }
+
+        if removedByTruncate > 0.001 {
+            spawnTrimmedSnowParticles(runtime: runtime, count: 3)
+        }
+
         runtime.capNode.position = CGPoint(x: runtime.localX, y: runtime.localY)
         runtime.dirty = true
         runtime.forceRedraw = true
+        if heightmapChanged {
+            runtime.capNode.update(heightmap: runtime.heightmap)
+        }
         refreshStructures(on: runtime.id)
+        if let penguin, penguin.ledge?.surface == runtime.id {
+            penguin.ledge = PenguinLedge(
+                surface: runtime.id,
+                localX: runtime.localX,
+                hardY: runtime.localY,
+                width: runtime.width
+            )
+        }
     }
 
     private func removeSurfaceInternal(_ id: SnowSurfaceID) {
@@ -374,7 +490,7 @@ final class InteractiveScene: SKScene {
     }
 
     private func clearActiveWindowCaps() {
-        for runtime in surfaces.values where runtime.isLive {
+        for runtime in surfaces.values where runtime.isLive && !runtime.isBackground {
             if case .window = runtime.id, !runtime.heightmap.isEmpty {
                 runtime.heightmap.clearAll()
                 runtime.dirty = true
@@ -517,19 +633,39 @@ final class InteractiveScene: SKScene {
             switch runtime.id {
             case .dock:
                 if settings.capActive {
-                    runtime.heightmap.accumulate(deltaTime: dt, rate: settings.capAccumulationRate)
+                    runtime.heightmap.accumulate(
+                        deltaTime: dt,
+                        rate: settings.capAccumulationRate,
+                        segments: runtime.visibleSegments
+                    )
                 }
             case .window:
-                switch settings.focusBehavior {
-                case .accumulate:
+                if runtime.isBackground {
+                    // Background windows snow independently of the focused-window behavior and
+                    // only along their uncovered top-edge segments.
                     if settings.capActive {
-                        runtime.heightmap.accumulate(deltaTime: dt, rate: settings.capAccumulationRate)
+                        runtime.heightmap.accumulate(
+                            deltaTime: dt,
+                            rate: settings.capAccumulationRate,
+                            segments: runtime.visibleSegments
+                        )
                     }
-                case .melt:
-                    runtime.heightmap.melt(deltaTime: dt, rate: settings.capMeltRate)
-                case .bare:
-                    if !runtime.heightmap.isEmpty {
-                        runtime.heightmap.clearAll()
+                } else {
+                    switch settings.focusBehavior {
+                    case .accumulate:
+                        if settings.capActive {
+                            runtime.heightmap.accumulate(
+                                deltaTime: dt,
+                                rate: settings.capAccumulationRate,
+                                segments: runtime.visibleSegments
+                            )
+                        }
+                    case .melt:
+                        runtime.heightmap.melt(deltaTime: dt, rate: settings.capMeltRate)
+                    case .bare:
+                        if !runtime.heightmap.isEmpty {
+                            runtime.heightmap.clearAll()
+                        }
                     }
                 }
             }
@@ -586,10 +722,14 @@ final class InteractiveScene: SKScene {
         if let hole = holeLocalRect, hole.contains(point) {
             return false
         }
+        if point.y > topClipLocalY + 2 {
+            return false
+        }
         if let penguin, penguinHitRect(penguin).insetBy(dx: -3, dy: -3).contains(point) {
             return true
         }
-        for structure in structures.values where structure.isSnowman {
+        // Snowmen and unfinished snowball stacks.
+        for structure in structures.values {
             for (index, center) in structure.tierCenters.enumerated() {
                 let radius = index < structure.model.radii.count ? structure.model.radii[index] : 10
                 if Collision2D.circlesOverlap(point, 3, center, radius + 2) {
@@ -597,11 +737,29 @@ final class InteractiveScene: SKScene {
                 }
             }
         }
+        // Snowballs in flight / held.
+        if let held = heldBall, Collision2D.circlesOverlap(point, 3, held.center, held.radius + 2) {
+            return true
+        }
+        for projectile in projectiles {
+            if Collision2D.circlesOverlap(point, 3, projectile.model.position, projectile.model.radius + 2) {
+                return true
+            }
+        }
+        // Snow caps / snowballs ready to be rolled.
         return liveCapSurface(at: point) != nil
+    }
+
+    /// Whether the point hits the penguin; used for the right-click context menu.
+    func isPenguinHit(at point: CGPoint) -> Bool {
+        guard let penguin else { return false }
+        return penguinHitRect(penguin).insetBy(dx: -4, dy: -4).contains(point)
     }
 
     func updateCursor(_ point: CGPoint?) {
         guard let penguin else { return }
+        // While dragging the penguin the pointer remains over it; do not start hover attention.
+        if penguinPointerDown != nil { return }
         let hoverNow = point.map { penguinHitRect(penguin).insetBy(dx: -4, dy: -4).contains($0) } ?? false
         guard hoverNow != penguin.fsm.hovered else { return }
         applyPenguinEffects(penguin.fsm.handle(hoverNow ? .cursorEntered : .cursorExited))
@@ -609,10 +767,16 @@ final class InteractiveScene: SKScene {
         notifyReasonsIfChanged()
     }
 
+    private func isVisibleLocalX(_ capX: CGFloat, on runtime: SurfaceRuntime) -> Bool {
+        guard let segments = runtime.visibleSegments else { return true }
+        return segments.contains { $0.contains(capX) }
+    }
+
     private func liveCapSurface(at point: CGPoint) -> SurfaceRuntime? {
         for runtime in surfaces.values where runtime.isLive {
             let capX = point.x - runtime.localX
             guard capX >= 0, capX <= runtime.width else { continue }
+            guard isVisibleLocalX(capX, on: runtime) else { continue }
             let height = CGFloat(runtime.heightmap.height(atX: capX))
             guard height > 1.5 else { continue }
             let snowTop = runtime.localY + height
@@ -642,7 +806,7 @@ final class InteractiveScene: SKScene {
             bounds = bounds.union(penguinHitRect(penguin).insetBy(dx: -4, dy: -4))
         }
 
-        for structure in structures.values where structure.isSnowman {
+        for structure in structures.values {
             for (index, center) in structure.tierCenters.enumerated() {
                 let radius = (index < structure.model.radii.count ? structure.model.radii[index] : 10) + 4
                 let rect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
@@ -661,13 +825,13 @@ final class InteractiveScene: SKScene {
     // MARK: - Pointer interaction
 
     func beginInteraction(at point: CGPoint) {
-        guard heldBall == nil else { return }
+        guard heldBall == nil, penguinPointerDown == nil else { return }
 
-        // 1. Penguin petting / click.
+        // 1. Penguin: press may become a drag (grab) or, on release without movement, a happy click.
         if let penguin, penguinHitRect(penguin).insetBy(dx: -4, dy: -4).contains(point) {
-            applyPenguinEffects(penguin.fsm.handle(.clicked))
-            penguin.node.playPetBounce()
-            rebuildInteractiveBounds()
+            let offset = CGVector(dx: penguin.position.x - point.x, dy: penguin.position.y - point.y)
+            penguinPointerDown = PenguinPointerDown(startPoint: point, grabOffset: offset, didGrab: false)
+            penguinDragSamples = [PointerSample(time: CACurrentMediaTime(), point: point)]
             notifyReasonsIfChanged()
             return
         }
@@ -707,6 +871,10 @@ final class InteractiveScene: SKScene {
     }
 
     func updateInteraction(to point: CGPoint) {
+        if penguinPointerDown != nil {
+            updatePenguinPointerDrag(to: point)
+            return
+        }
         guard var held = heldBall else { return }
 
         let now = CACurrentMediaTime()
@@ -716,6 +884,8 @@ final class InteractiveScene: SKScene {
         let target = CGPoint(x: point.x + held.grabOffset.dx, y: point.y + held.grabOffset.dy)
         held.center = target
         held.isTouching = false
+
+        updateGhostPreviews(for: held)
 
         // Magnetic snap over an existing stack.
         var snapID: UUID?
@@ -745,6 +915,7 @@ final class InteractiveScene: SKScene {
             }
             held.snappedStackID = snapID
             held.center = snapCenter
+            held.node.setSmartCapped(false)
             if let stack = structures[snapID], let stackNode = stack.stackNode {
                 let relative = CGPoint(x: snapCenter.x - stackNode.position.x, y: snapCenter.y - stackNode.position.y)
                 stackNode.showSnapHighlight(center: relative, ballRadius: held.radius)
@@ -756,6 +927,7 @@ final class InteractiveScene: SKScene {
             held.snappedStackID = nil
 
             // Roll over a live snow cap.
+            var touchedSurface = false
             for surface in surfaces.values where surface.isLive {
                 let capX = held.center.x - surface.localX
                 guard capX >= -held.radius, capX <= surface.width + held.radius else { continue }
@@ -763,13 +935,22 @@ final class InteractiveScene: SKScene {
                 let bottom = held.center.y - held.radius
                 guard bottom <= snowTop + 3.0, held.center.y >= surface.localY - held.radius * 0.5 else { continue }
 
+                touchedSurface = true
                 held.isTouching = true
                 held.center.y = surface.localY + CGFloat(surface.heightmap.height(atX: capX)) + held.radius - SnowballRolling.contactSink
 
+                // Smart snowman cap: an unfinished large base (or large+medium stack) on this
+                // surface limits how far a newly rolled ball may grow.
+                let smartCap = rollingCapCeiling(for: surface.id)
+                if let smartCap, held.radius > smartCap {
+                    held.radius = smartCap
+                    held.node.setRadius(smartCap)
+                }
+
                 let horizontalMove = abs(held.center.x - previousCenter.x)
                 if horizontalMove > 0.05 {
-                    let capacity = SnowballRolling.remainingCapacityArea(from: held.radius)
-                    // At maximum size the ball still carves snow under it, it just cannot grow further.
+                    let capacity = SnowballRolling.remainingCapacityArea(from: held.radius, cap: smartCap)
+                    // At the cap/maximum size the ball still carves snow under it, it just cannot grow.
                     let allowedArea: Float? = capacity > 0.5 ? capacity : nil
                     let removed = surface.heightmap.removeSnow(
                         atX: capX,
@@ -777,7 +958,11 @@ final class InteractiveScene: SKScene {
                         maxArea: allowedArea
                     )
                     if removed > 0 {
-                        let newRadius = SnowballRolling.radius(afterCollectingArea: removed, currentRadius: held.radius)
+                        let newRadius = SnowballRolling.radius(
+                            afterCollectingArea: removed,
+                            currentRadius: held.radius,
+                            cap: smartCap
+                        )
                         held.radius = newRadius
                         held.node.setRadius(newRadius)
                         surface.dirty = true
@@ -787,10 +972,20 @@ final class InteractiveScene: SKScene {
                         held.center.y = surface.localY + updatedHeight + newRadius - SnowballRolling.contactSink
                     }
                 }
+                let cappedNow: Bool
+                if let smartCap {
+                    cappedNow = held.radius >= smartCap - 0.05
+                } else {
+                    cappedNow = false
+                }
+                held.node.setSmartCapped(cappedNow)
 
                 let dx = held.center.x - previousCenter.x
                 held.node.zRotation -= dx / max(4, held.radius)
                 break
+            }
+            if !touchedSurface {
+                held.node.setSmartCapped(false)
             }
         }
 
@@ -798,7 +993,43 @@ final class InteractiveScene: SKScene {
         heldBall = held
     }
 
+    private func rollingCapCeiling(for surfaceID: SnowSurfaceID) -> CGFloat? {
+        let stacks = structures.values
+            .filter { $0.surface == surfaceID && !$0.isSnowman }
+            .map(\.model)
+        guard !stacks.isEmpty else { return nil }
+        return SnowmanBuilder.rollingCapRadius(for: stacks, on: surfaceID)
+    }
+
+    private func updateGhostPreviews(for held: HeldBall) {
+        for structure in structures.values where !structure.isSnowman {
+            guard let stackNode = structure.stackNode, let surface = surfaces[structure.surface] else { continue }
+            let base = CGPoint(
+                x: surface.localX + structure.anchorX,
+                y: surface.localY + CGFloat(surface.heightmap.height(atX: structure.anchorX))
+            )
+            let nearHorizontally = abs(held.center.x - base.x) <= 140
+            let aboveBase = held.center.y >= base.y - 30
+            if nearHorizontally, aboveBase,
+               let ghost = SnowmanBuilder.ghostPreviewCenter(
+                   for: structure.model,
+                   anchorX: base.x,
+                   baseY: base.y,
+                   rollingRadius: held.radius
+               ) {
+                let relative = CGPoint(x: ghost.x - stackNode.position.x, y: ghost.y - stackNode.position.y)
+                stackNode.showGhostPreview(center: relative, ballRadius: held.radius)
+            } else {
+                stackNode.hideGhostPreview()
+            }
+        }
+    }
+
     func endInteraction(at point: CGPoint) {
+        if penguinPointerDown != nil {
+            finishPenguinPointer(at: point)
+            return
+        }
         guard let held = heldBall else { return }
         heldBall = nil
         held.node.removeFromParent()
@@ -827,6 +1058,7 @@ final class InteractiveScene: SKScene {
                 }
                 clearPointerSamples()
                 hideAllSnapHighlights(except: nil)
+                hideAllGhostPreviews()
                 structuresDidMutate()
                 notifyReasonsIfChanged()
                 return
@@ -842,6 +1074,7 @@ final class InteractiveScene: SKScene {
             addStructure(model: model, anchorX: localX)
             clearPointerSamples()
             hideAllSnapHighlights(except: nil)
+            hideAllGhostPreviews()
             structuresDidMutate()
             notifyReasonsIfChanged()
             return
@@ -858,7 +1091,84 @@ final class InteractiveScene: SKScene {
         projectiles.append(ProjectileRuntime(model: model, node: node))
         clearPointerSamples()
         hideAllSnapHighlights(except: nil)
+        hideAllGhostPreviews()
         notifyReasonsIfChanged()
+    }
+
+    // MARK: - Penguin click / drag-and-drop
+
+    private func updatePenguinPointerDrag(to point: CGPoint) {
+        guard var pending = penguinPointerDown, let penguin else { return }
+        let now = CACurrentMediaTime()
+        recordPenguinDragSample(PointerSample(time: now, point: point))
+
+        if !pending.didGrab {
+            let distance = hypot(point.x - pending.startPoint.x, point.y - pending.startPoint.y)
+            guard distance > 4 else { return }
+            pending.didGrab = true
+            penguinPointerDown = pending
+
+            penguin.relocation = nil
+            penguin.isBodyFalling = false
+            penguin.fallVelocity = .zero
+            penguin.buriedSurface = nil
+            applyPenguinEffects(penguin.fsm.handle(.grabbed))
+        } else {
+            penguinPointerDown = pending
+        }
+
+        let maxX = max(24, size.width - 24)
+        let targetX = clamp(point.x + pending.grabOffset.dx, 24, maxX)
+        let targetY = clamp(point.y + pending.grabOffset.dy, 0, topClipLocalY)
+        penguin.position = CGPoint(x: targetX, y: targetY)
+        penguin.node.position = penguin.position
+        syncPenguinAnimation(penguin)
+        rebuildInteractiveBounds()
+        notifyReasonsIfChanged()
+    }
+
+    private func finishPenguinPointer(at point: CGPoint) {
+        guard let pending = penguinPointerDown, let penguin else {
+            penguinPointerDown = nil
+            penguinDragSamples.removeAll()
+            return
+        }
+        penguinPointerDown = nil
+        recordPenguinDragSample(PointerSample(time: CACurrentMediaTime(), point: point))
+
+        if pending.didGrab {
+            let velocityY = recentPenguinDragVelocityY()
+            penguinDragSamples.removeAll()
+            applyPenguinEffects(penguin.fsm.handle(.released(startY: penguin.position.y, velocityY: velocityY)))
+        } else {
+            penguinDragSamples.removeAll()
+            applyPenguinEffects(penguin.fsm.handle(.clicked))
+            if case .petting = penguin.fsm.state {
+                penguin.node.playPetBounce()
+            }
+        }
+        rebuildInteractiveBounds()
+        notifyReasonsIfChanged()
+    }
+
+    private func recordPenguinDragSample(_ sample: PointerSample) {
+        penguinDragSamples.append(sample)
+        let cutoff = sample.time - 0.2
+        while let first = penguinDragSamples.first, first.time < cutoff {
+            penguinDragSamples.removeFirst()
+        }
+    }
+
+    private func recentPenguinDragVelocityY() -> CGFloat {
+        guard let last = penguinDragSamples.last else { return 0 }
+        let cutoff = last.time - 0.12
+        guard let first = penguinDragSamples.first(where: { $0.time >= cutoff }) ?? penguinDragSamples.first else {
+            return 0
+        }
+        let dt = last.time - first.time
+        guard dt > 0.005 else { return 0 }
+        let vy = (last.point.y - first.point.y) / CGFloat(dt)
+        return min(max(vy, -280), 320)
     }
 
     private func finishSnowmanAssembly(_ stack: SnowStructureRuntime) {
@@ -883,11 +1193,19 @@ final class InteractiveScene: SKScene {
         }
     }
 
+    private func hideAllGhostPreviews() {
+        for structure in structures.values {
+            structure.stackNode?.hideGhostPreview()
+        }
+    }
+
     private func liveCapSurface(touchingCenter: CGPoint, radius: CGFloat) -> SurfaceRuntime? {
         for runtime in surfaces.values where runtime.isLive {
             let capX = touchingCenter.x - runtime.localX
             guard capX >= -radius, capX <= runtime.width + radius else { continue }
-            let snowTop = runtime.localY + CGFloat(runtime.heightmap.height(atX: capX))
+            let clampedCapX = clamp(capX, 0, runtime.width)
+            guard isVisibleLocalX(clampedCapX, on: runtime) else { continue }
+            let snowTop = runtime.localY + CGFloat(runtime.heightmap.height(atX: clampedCapX))
             let bottom = touchingCenter.y - radius
             if bottom <= snowTop + 4.5, touchingCenter.y >= runtime.localY - radius {
                 return runtime
@@ -941,6 +1259,19 @@ final class InteractiveScene: SKScene {
                 projectile.model.position.y < -margin ||
                 projectile.model.position.y > size.height + margin {
                 remove = true
+            }
+
+            // A snowball flying just overhead startles the penguin into a brief nervous state.
+            if !remove, let penguin, penguin.nervousCooldown <= 0, projectile.model.radius > 0 {
+                let dx = abs(projectile.model.position.x - penguin.position.x)
+                let headY = penguin.position.y + CGFloat(settings.penguinSize) * 0.65
+                if dx < 62, projectile.model.position.y > headY, projectile.model.position.y < headY + 130 {
+                    let effects = penguin.fsm.handle(.startNervous)
+                    if !effects.isEmpty {
+                        penguin.nervousCooldown = 2.4
+                        applyPenguinEffects(effects)
+                    }
+                }
             }
 
             // Penguin hit.
@@ -1033,6 +1364,84 @@ final class InteractiveScene: SKScene {
         }
     }
 
+    private func spawnSmallSnowParticle(at point: CGPoint, velocity: CGVector, radius: CGFloat, lifetime: TimeInterval, gravity: CGFloat) {
+        let rect = CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)
+        let shape = SKShapeNode(path: CGPath(ellipseIn: rect, transform: nil))
+        shape.fillColor = NSColor(calibratedRed: 0.97, green: 0.99, blue: 1.0, alpha: 0.95)
+        shape.strokeColor = NSColor(calibratedRed: 0.72, green: 0.84, blue: 0.95, alpha: 0.55)
+        shape.lineWidth = 0.6
+        shape.position = point
+        shape.zPosition = 50
+        fxLayer.addChild(shape)
+        fxParticles.append(FxParticle(
+            node: shape,
+            velocity: velocity,
+            lifetime: lifetime,
+            gravity: gravity,
+            fade: true
+        ))
+    }
+
+    /// Light snow falling off a window cap while the window is dragged.
+    private func spawnWindowEdgeShedParticles(runtime: SurfaceRuntime, count: Int) {
+        guard count > 0 else { return }
+        let peak = CGFloat(runtime.heightmap.peakHeight)
+        guard peak > 0.5 else { return }
+        for _ in 0..<count {
+            let localX = CGFloat.random(in: 0...(runtime.width))
+            let height = CGFloat(runtime.heightmap.height(atX: localX))
+            let point = CGPoint(
+                x: runtime.localX + localX,
+                y: min(topClipLocalY - 2, runtime.localY + max(2, height) + CGFloat.random(in: 0...5))
+            )
+            let velocity = CGVector(
+                dx: CGFloat.random(in: -26...26),
+                dy: CGFloat.random(in: -30...15)
+            )
+            spawnSmallSnowParticle(
+                at: point,
+                velocity: velocity,
+                radius: CGFloat.random(in: 1.2...2.8),
+                lifetime: TimeInterval.random(in: 0.45...0.8),
+                gravity: -420
+            )
+        }
+    }
+
+    private func spawnTrimmedSnowParticles(runtime: SurfaceRuntime, count: Int) {
+        guard count > 0 else { return }
+        let peak = CGFloat(runtime.heightmap.peakHeight)
+        guard peak > 0.5 else { return }
+        for _ in 0..<count {
+            let localX = CGFloat.random(in: 0...max(1, runtime.width))
+            let point = CGPoint(x: runtime.localX + localX, y: runtime.localY + peak + 2)
+            let velocity = CGVector(dx: CGFloat.random(in: -12...12), dy: CGFloat.random(in: -10...20))
+            spawnSmallSnowParticle(
+                at: point,
+                velocity: velocity,
+                radius: CGFloat.random(in: 1.2...2.4),
+                lifetime: TimeInterval.random(in: 0.4...0.7),
+                gravity: -380
+            )
+        }
+    }
+
+    private func spawnSnowTrailPuff(at point: CGPoint, direction: CGFloat) {
+        for _ in 0..<2 {
+            let velocity = CGVector(
+                dx: -direction * CGFloat.random(in: 14...38),
+                dy: CGFloat.random(in: 18...46)
+            )
+            spawnSmallSnowParticle(
+                at: CGPoint(x: point.x + CGFloat.random(in: -4...4), y: point.y + CGFloat.random(in: 0...4)),
+                velocity: velocity,
+                radius: CGFloat.random(in: 1.2...2.6),
+                lifetime: TimeInterval.random(in: 0.35...0.6),
+                gravity: -220
+            )
+        }
+    }
+
     private func spawnEmoji(_ text: String, at point: CGPoint, count: Int, yOffset: CGFloat = 44) {
         guard count > 0 else { return }
         for _ in 0..<count {
@@ -1091,14 +1500,19 @@ final class InteractiveScene: SKScene {
             let ledges = availableLedges()
             let start = ledges.first ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
             runtime.ledge = start
-            runtime.position = CGPoint(x: start.midX, y: feetY(on: start, at: start.midX))
+            let initialX = nearestVisibleX(to: start.midX, on: start)
+            runtime.position = CGPoint(x: initialX, y: feetY(on: start, at: initialX))
+            runtime.lastState = runtime.fsm.state
             runtime.node.position = runtime.position
             runtime.node.setSize(settings.penguinSize)
+            syncPenguinAnimation(runtime)
             activeLayer.addChild(runtime.node)
             penguin = runtime
         } else if let penguin {
             penguin.node.removeFromParent()
             self.penguin = nil
+            penguinPointerDown = nil
+            penguinDragSamples.removeAll()
             // The target display changed: drop transient balls/projectiles owned by this stage.
             suspendInteractions()
         }
@@ -1109,8 +1523,12 @@ final class InteractiveScene: SKScene {
     private func availableLedges() -> [PenguinLedge] {
         var result: [PenguinLedge] = []
         for runtime in surfaces.values where runtime.isLive {
-            // Skip surfaces whose top edge is far off-screen; the penguin falls back to the Dock/bottom ledge.
-            guard runtime.width >= 28, runtime.localY >= 8, runtime.localY <= size.height - 8 else { continue }
+            // Skip surfaces whose top edge is off-screen or hidden under the menu bar.
+            guard runtime.width >= 28, runtime.localY >= 8, runtime.localY <= topClipLocalY - 4 else { continue }
+            if let segments = runtime.visibleSegments,
+               !segments.contains(where: { $0.upperBound - $0.lowerBound > 8 }) {
+                continue
+            }
             result.append(PenguinLedge(surface: runtime.id, localX: runtime.localX, hardY: runtime.localY, width: runtime.width))
         }
         result.sort { lhs, rhs in
@@ -1143,26 +1561,139 @@ final class InteractiveScene: SKScene {
         min(max(value, lower), upper)
     }
 
+    // MARK: - Surface visibility helpers
+
+    /// Scene-local x ranges of a ledge that are open (uncovered background window segments).
+    private func visibleRanges(for ledge: PenguinLedge) -> [ClosedRange<CGFloat>] {
+        guard let surfaceID = ledge.surface, let runtime = surfaces[surfaceID] else {
+            return [ledge.minX...ledge.maxX]
+        }
+        guard let segments = runtime.visibleSegments else {
+            return [ledge.minX...ledge.maxX]
+        }
+        let ranges: [ClosedRange<CGFloat>] = segments.compactMap { segment in
+            let lower = max(ledge.minX, runtime.localX + segment.lowerBound)
+            let upper = min(ledge.maxX, runtime.localX + segment.upperBound)
+            guard upper - lower > 1 else { return nil }
+            return lower...upper
+        }
+        return ranges.sorted { $0.lowerBound < $1.lowerBound }
+    }
+
+    private func nearestVisibleX(to x: CGFloat, on ledge: PenguinLedge) -> CGFloat {
+        let ranges = visibleRanges(for: ledge)
+        guard !ranges.isEmpty else { return clamp(x, ledge.minX, ledge.maxX) }
+        if let range = ranges.first(where: { $0.contains(x) }) { return x }
+        var best = ranges[0].lowerBound
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for range in ranges {
+            let candidate: CGFloat
+            if x < range.lowerBound {
+                candidate = range.lowerBound
+            } else if x > range.upperBound {
+                candidate = range.upperBound
+            } else {
+                candidate = x
+            }
+            let distance = abs(candidate - x)
+            if distance < bestDistance {
+                bestDistance = distance
+                best = candidate
+            }
+        }
+        return clamp(best, ledge.minX, ledge.maxX)
+    }
+
+    private func ledgeIsOpen(_ ledge: PenguinLedge, atX x: CGFloat) -> Bool {
+        guard let surfaceID = ledge.surface, let runtime = surfaces[surfaceID] else { return true }
+        let capX = x - runtime.localX
+        guard capX >= 0, capX <= runtime.width else { return false }
+        return isVisibleLocalX(capX, on: runtime)
+    }
+
+    /// Picks the nearest open ledge below the current one when a background window is covered or
+    /// minimized. Prefers horizontal proximity and surfaces below the old ledge.
+    private func dropTargetLedge(
+        from current: PenguinLedge,
+        atX x: CGFloat,
+        ledges: [PenguinLedge],
+        fallback: PenguinLedge
+    ) -> PenguinLedge {
+        let candidates = ledges.filter { $0.surface != current.surface && $0.span > 4 }
+        guard !candidates.isEmpty else { return fallback }
+        let below = candidates.filter { $0.hardY <= current.hardY + 4 || ($0.surface?.isDock ?? false) }
+        let pool = below.isEmpty ? candidates : below
+        var best: PenguinLedge?
+        var bestScore = CGFloat.greatestFiniteMagnitude
+        for ledge in pool {
+            let targetX = nearestVisibleX(to: x, on: ledge)
+            let dx = abs(targetX - x)
+            let dy = abs(ledge.hardY - current.hardY)
+            let score = dx + dy * 0.25
+            if score < bestScore {
+                bestScore = score
+                best = ledge
+            }
+        }
+        return best ?? fallback
+    }
+
+    /// Nearby open ledges the penguin may hop/fly to during free patrol.
+    private func nearbyAlternatives(from current: PenguinLedge, atX x: CGFloat, ledges: [PenguinLedge]) -> [PenguinLedge] {
+        ledges.filter { ledge in
+            guard ledge.surface != current.surface, ledge.span > 8 else { return false }
+            let isDock = ledge.surface?.isDock ?? false
+            if isDock { return true }
+            let targetX = nearestVisibleX(to: x, on: ledge)
+            let dx = abs(targetX - x)
+            let dy = abs(ledge.hardY - current.hardY)
+            return dx <= 460 && dy <= 340
+        }
+    }
+
+    private func freePatrolSegments(on ledge: PenguinLedge, snowmenOnly: Bool) -> [ClosedRange<CGFloat>] {
+        let clearance = CGFloat(settings.penguinSize) * 0.34
+        let surfaceObstacles = ledge.surface.map { obstacles(on: $0, snowmenOnly: snowmenOnly) } ?? []
+        var free: [ClosedRange<CGFloat>] = []
+        for range in visibleRanges(for: ledge) {
+            free.append(contentsOf: PenguinPatrolPlanner.freeSegments(
+                in: range,
+                obstacles: surfaceObstacles,
+                clearance: clearance
+            ))
+        }
+        return free
+    }
+
+    // MARK: - Frame update
+
     private func updatePenguin(deltaTime dt: TimeInterval) {
         guard let penguin else { return }
+        penguin.isWalking = false
+        penguin.autonomousCooldown = max(0, penguin.autonomousCooldown - dt)
+        penguin.nervousCooldown = max(0, penguin.nervousCooldown - dt)
+        penguin.shakingCooldown = max(0, penguin.shakingCooldown - dt)
+
         let ledges = availableLedges()
         let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
 
-        // 1. Relocation hop between window and Dock / fallback.
-        if penguin.fsm.state == .relocating, var relocation = penguin.relocation {
+        // 1. Relocation hop/flight between window, background window and Dock.
+        if case .relocating = penguin.fsm.state, var relocation = penguin.relocation {
             relocation.elapsed += dt
             let progress = min(1, relocation.elapsed / max(0.01, relocation.duration))
             let targetLedge = ledges.first(where: { $0.surface == relocation.targetSurface }) ?? fallback
-            let targetY = feetY(on: targetLedge, at: relocation.targetX)
-            let target = CGPoint(x: relocation.targetX, y: targetY)
+            let targetX = clamp(relocation.targetX, targetLedge.minX, targetLedge.maxX)
+            let targetY = feetY(on: targetLedge, at: targetX)
+            let target = CGPoint(x: targetX, y: targetY)
             let eased = CGFloat(progress * progress * (3 - 2 * progress))
-            let arc = sin(CGFloat(progress) * .pi) * 26
+            let arc = sin(CGFloat(progress) * .pi) * 30
             penguin.position = CGPoint(
                 x: relocation.start.x + (target.x - relocation.start.x) * eased,
                 y: relocation.start.y + (target.y - relocation.start.y) * eased + arc
             )
             penguin.relocation = relocation
-            penguin.node.position = penguin.position
+            penguin.isWalking = true
+            syncPenguinNode(penguin)
 
             if progress >= 1 {
                 penguin.position = target
@@ -1171,35 +1702,42 @@ final class InteractiveScene: SKScene {
                 penguin.patrolTimeLeft = TimeInterval.random(in: 5.0...9.0)
                 penguin.ignoredSnowmen.removeAll()
                 applyPenguinEffects(penguin.fsm.handle(.finishedRelocating))
-                penguin.node.position = penguin.position
+                syncPenguinNode(penguin)
             }
             return
         } else if penguin.fsm.state != .relocating {
             penguin.relocation = nil
         }
 
-        // 2. Falling after a hard hit.
-        if penguin.fsm.state == .falling {
-            updatePenguinFall(penguin, ledges: ledges, fallback: fallback, dt: dt)
+        // 2. Grabbed by the mouse: the pointer handler moves it; no gravity or ledge logic.
+        if case .grabbed = penguin.fsm.state {
             syncPenguinNode(penguin)
             return
         }
 
-        // 3. Dazed / recovering: stay put, advance FSM timers.
-        if penguin.fsm.state == .dazed || penguin.fsm.state == .recovering {
-            if let current = penguin.ledge {
+        // 3. Free fall after release (gravity + first open surface intersection).
+        if case .falling = penguin.fsm.state {
+            updatePenguinFall(penguin, dt: dt)
+            syncPenguinNode(penguin)
+            return
+        }
+
+        // 4. Detached timed states: dazed/recovering and deep-snow buried/emerging.
+        let isBuried = isBuriedOrEmerging(penguin.fsm.state)
+        if isDazedOrRecovering(penguin.fsm.state) || isBuried {
+            if !isBuried, let current = penguin.ledge {
                 if let surface = current.surface, let updated = ledges.first(where: { $0.surface == surface }) {
                     penguin.ledge = updated
+                    penguin.position.x = nearestVisibleX(to: penguin.position.x, on: updated)
                     penguin.position.y = feetY(on: updated, at: penguin.position.x)
                 } else if current.surface == nil {
                     penguin.ledge = fallback
                     penguin.position.y = feetY(on: fallback, at: penguin.position.x)
                 } else {
-                    penguin.ledge = fallback
-                    penguin.position = CGPoint(
-                        x: clamp(penguin.position.x, fallback.minX, fallback.maxX),
-                        y: feetY(on: fallback, at: clamp(penguin.position.x, fallback.minX, fallback.maxX))
-                    )
+                    let target = dropTargetLedge(from: current, atX: penguin.position.x, ledges: ledges, fallback: fallback)
+                    penguin.ledge = target
+                    let x = nearestVisibleX(to: penguin.position.x, on: target)
+                    penguin.position = CGPoint(x: x, y: feetY(on: target, at: x))
                 }
             }
             let effects = penguin.fsm.update(deltaTime: dt, canShovel: false)
@@ -1208,67 +1746,159 @@ final class InteractiveScene: SKScene {
             return
         }
 
-        // 4. Make sure the current ledge still exists.
+        // 5. Make sure the current ledge still exists and is not covered.
         if penguin.ledge == nil {
             let start = ledges.first ?? fallback
             penguin.ledge = start
-            penguin.position = CGPoint(x: start.midX, y: feetY(on: start, at: start.midX))
+            let x = nearestVisibleX(to: start.midX, on: start)
+            penguin.position = CGPoint(x: x, y: feetY(on: start, at: x))
         }
         if let current = penguin.ledge, let surface = current.surface {
             if let updated = ledges.first(where: { $0.surface == surface }) {
                 penguin.ledge = updated
+                if !ledgeIsOpen(updated, atX: penguin.position.x) {
+                    let target = dropTargetLedge(from: updated, atX: penguin.position.x, ledges: ledges, fallback: fallback)
+                    startRelocation(penguin, to: target, preferredX: penguin.position.x)
+                    syncPenguinNode(penguin)
+                    return
+                }
             } else {
-                let alternative = ledges.first(where: { $0.surface != surface }) ?? fallback
-                startRelocation(penguin, to: alternative)
+                let target = dropTargetLedge(from: current, atX: penguin.position.x, ledges: ledges, fallback: fallback)
+                startRelocation(penguin, to: target, preferredX: penguin.position.x)
                 syncPenguinNode(penguin)
                 return
             }
         }
         guard let ledge = penguin.ledge else { return }
-        penguin.position.x = clamp(penguin.position.x, ledge.minX, ledge.maxX)
+        penguin.position.x = nearestVisibleX(to: penguin.position.x, on: ledge)
 
-        // 5. Advance timed FSM states / shoveling.
+        // 6. Advance timed FSM states / shoveling.
         let canShovel = penguinCanShovel(penguin, ledge: ledge)
         let effects = penguin.fsm.update(deltaTime: dt, canShovel: canShovel)
         applyPenguinEffects(effects)
 
-        // 6. State-specific movement.
+        // 7. State-specific movement.
         switch penguin.fsm.state {
-        case .idle, .shoveling, .attentive, .petting, .admiring, .angry:
+        case .idle, .shoveling, .attentive, .petting, .admiring, .hit, .angry, .dancing,
+             .shakingOffSnow, .nervous, .divingInSnow:
             penguin.position.y = feetY(on: ledge, at: penguin.position.x)
         case .patrolling:
             updatePenguinPatrol(penguin, ledge: ledge, ledges: ledges, fallback: fallback, canShovel: canShovel, dt: dt)
-        case .relocating, .falling, .dazed, .recovering:
+        case .bellySliding(let surface, let direction, let targetX):
+            updateBellySlide(penguin, ledge: ledge, surface: surface, direction: direction, targetX: targetX, dt: dt)
+        case .buildingSnowman(let surface, let targetX, let stage):
+            updateBuildingSnowman(penguin, ledge: ledge, surface: surface, targetX: targetX, stage: stage, dt: dt)
+        case .relocating, .falling, .grabbed, .dazed, .recovering, .buriedInSnow, .emergingFromSnow:
             break
         }
 
+        updatePenguinAmbientFx(penguin, dt: dt)
         syncPenguinNode(penguin)
     }
 
-    private func syncPenguinNode(_ penguin: PenguinRuntime) {
-        penguin.node.position = penguin.position
-        penguin.node.setFacing(penguin.facing)
+    private func isDazedOrRecovering(_ state: PenguinState) -> Bool {
+        switch state {
+        case .dazed, .recovering:
+            return true
+        default:
+            return false
+        }
     }
 
-    private func startRelocation(_ penguin: PenguinRuntime, to target: PenguinLedge) {
+    private func isBuriedOrEmerging(_ state: PenguinState) -> Bool {
+        switch state {
+        case .buriedInSnow, .emergingFromSnow:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func syncPenguinNode(_ penguin: PenguinRuntime) {
+        var visualPosition = penguin.position
+        if case .buriedInSnow = penguin.fsm.state {
+            visualPosition.y -= buriedSink(for: penguin)
+        }
+        penguin.node.position = visualPosition
+        penguin.node.setFacing(penguin.facing)
+        syncPenguinAnimation(penguin)
+    }
+
+    private func buriedSink(for penguin: PenguinRuntime) -> CGFloat {
+        let fallbackSink = CGFloat(settings.penguinSize) * 0.22
+        guard let ledge = penguin.ledge, let surfaceID = ledge.surface, let runtime = surfaces[surfaceID] else {
+            return fallbackSink
+        }
+        let capX = clamp(penguin.position.x - runtime.localX, 0, runtime.width)
+        let localHeight = CGFloat(runtime.heightmap.height(atX: capX))
+        return min(CGFloat(settings.penguinSize) * 0.34, max(6, localHeight * 0.55))
+    }
+
+    private func syncPenguinAnimation(_ penguin: PenguinRuntime) {
+        switch penguin.fsm.state {
+        case .idle, .attentive:
+            penguin.node.play(.idle)
+        case .patrolling:
+            penguin.node.play(penguin.isWalking ? .walk : .idle)
+        case .shoveling:
+            penguin.node.play(.shovel)
+        case .petting, .admiring:
+            penguin.node.play(.happy)
+        case .hit:
+            penguin.node.play(.hit, loop: false)
+        case .angry:
+            penguin.node.play(.angry)
+        case .grabbed, .nervous:
+            penguin.node.play(.nervous)
+        case .falling:
+            penguin.node.play(.hit, loop: true, frameRange: 2...3)
+        case .buriedInSnow, .dazed, .recovering:
+            penguin.node.play(.hit, loop: true, frameRange: 2...3)
+        case .emergingFromSnow:
+            penguin.node.play(.emerge, loop: false)
+        case .divingInSnow:
+            penguin.node.play(.dive, loop: false)
+        case .relocating:
+            penguin.node.play(.walk)
+        case .buildingSnowman:
+            penguin.node.play(.roll)
+        case .bellySliding:
+            penguin.node.play(.bellySlide)
+        case .dancing:
+            penguin.node.play(.dance)
+        case .shakingOffSnow:
+            penguin.node.play(.snowfall, loop: false)
+        }
+    }
+
+    private func startRelocation(_ penguin: PenguinRuntime, to target: PenguinLedge, preferredX: CGFloat? = nil) {
         let effects = penguin.fsm.beginRelocating()
-        guard !effects.isEmpty, penguin.fsm.state == .relocating else { return }
+        guard !effects.isEmpty, case .relocating = penguin.fsm.state else { return }
         applyPenguinEffects(effects)
 
-        let span = max(0, target.maxX - target.minX)
-        let targetX: CGFloat
-        if span > 1 {
-            targetX = target.minX + span * CGFloat.random(in: 0.25...0.75)
-        } else {
-            targetX = target.midX
+        let ranges = visibleRanges(for: target)
+        var targetX: CGFloat?
+        if let preferredX {
+            targetX = nearestVisibleX(to: preferredX, on: target)
         }
+        if targetX == nil {
+            let span = max(0, target.maxX - target.minX)
+            let proposed: CGFloat
+            if span > 1, let range = ranges.randomElement() {
+                proposed = range.lowerBound + (range.upperBound - range.lowerBound) * CGFloat.random(in: 0.2...0.8)
+            } else {
+                proposed = target.midX
+            }
+            targetX = nearestVisibleX(to: proposed, on: target)
+        }
+        let resolvedX = targetX ?? target.midX
         penguin.relocation = PenguinRelocation(
             start: penguin.position,
-            targetX: targetX,
+            targetX: resolvedX,
             targetSurface: target.surface,
             duration: 0.55
         )
-        penguin.facing = targetX >= penguin.position.x ? 1 : -1
+        penguin.facing = resolvedX >= penguin.position.x ? 1 : -1
         penguin.node.setFacing(penguin.facing)
     }
 
@@ -1305,6 +1935,66 @@ final class InteractiveScene: SKScene {
         return best
     }
 
+    // MARK: - Autonomous behaviour
+
+    private enum AutonomousChoice {
+        case dive(SnowSurfaceID, CGFloat)
+        case belly(SnowSurfaceID, CGFloat, CGFloat)
+        case build(SnowSurfaceID, CGFloat)
+        case dance(TimeInterval)
+    }
+
+    private func tryStartAutonomous(_ penguin: PenguinRuntime, ledge: PenguinLedge, ledges: [PenguinLedge]) -> Bool {
+        guard !penguin.fsm.hovered else { return false }
+        var choices: [AutonomousChoice] = []
+
+        if let surfaceID = ledge.surface, let runtime = surfaces[surfaceID], runtime.isLive {
+            let capX = clamp(penguin.position.x - runtime.localX, 0, runtime.width)
+            if runtime.heightmap.height(atX: capX) >= 12 {
+                choices.append(.dive(surfaceID, penguin.position.x))
+            }
+            let freeForSlide = freePatrolSegments(on: ledge, snowmenOnly: true)
+            for segment in freeForSlide where segment.upperBound - segment.lowerBound >= 120 {
+                let x = penguin.position.x
+                let mid = (segment.lowerBound + segment.upperBound) / 2
+                let direction: CGFloat = x <= mid ? 1 : -1
+                let available = direction > 0 ? segment.upperBound - x : x - segment.lowerBound
+                let slideDistance = min(86, max(0, available))
+                if slideDistance >= 50, !runtime.heightmap.isEmpty {
+                    choices.append(.belly(surfaceID, direction, x + direction * slideDistance))
+                    break
+                }
+            }
+            if runtime.heightmap.peakHeight >= 8 {
+                let freeForBuild = freePatrolSegments(on: ledge, snowmenOnly: false)
+                let buildable = freeForBuild.filter { $0.upperBound - $0.lowerBound >= 70 }
+                if let segment = buildable.randomElement() {
+                    let target = (segment.lowerBound + segment.upperBound) / 2
+                    choices.append(.build(surfaceID, target))
+                }
+            }
+        }
+        if choices.isEmpty || Int.random(in: 0..<4) == 0 {
+            choices.append(.dance(TimeInterval.random(in: 2.5...4.0)))
+        }
+        guard let choice = choices.randomElement() else { return false }
+
+        let effects: [PenguinEffect]
+        switch choice {
+        case .dive(let surfaceID, let targetX):
+            effects = penguin.fsm.handle(.startDivingInSnow(surface: surfaceID, targetX: targetX))
+        case .belly(let surfaceID, let direction, let targetX):
+            effects = penguin.fsm.handle(.startBellySliding(surface: surfaceID, direction: direction, targetX: targetX))
+        case .build(let surfaceID, let targetX):
+            effects = penguin.fsm.handle(.startBuildingSnowman(surface: surfaceID, targetX: targetX))
+        case .dance(let duration):
+            effects = penguin.fsm.handle(.startDancing(duration: duration))
+        }
+        guard !effects.isEmpty else { return false }
+        applyPenguinEffects(effects)
+        return true
+    }
+
     private func updatePenguinPatrol(
         _ penguin: PenguinRuntime,
         ledge: PenguinLedge,
@@ -1313,6 +2003,37 @@ final class InteractiveScene: SKScene {
         canShovel: Bool,
         dt: TimeInterval
     ) {
+        // Ambient reactions while patrolling: melting snow, heavy snowfall, autonomous behaviours.
+        if !penguin.fsm.hovered {
+            if settings.focusBehavior == .melt, penguin.nervousCooldown <= 0,
+               let surfaceID = ledge.surface, let runtime = surfaces[surfaceID],
+               runtime.isLive, !runtime.isBackground, !runtime.heightmap.isEmpty {
+                penguin.nervousCooldown = 4.5
+                let effects = penguin.fsm.handle(.startNervous)
+                if !effects.isEmpty {
+                    applyPenguinEffects(effects)
+                    penguin.position.y = feetY(on: ledge, at: penguin.position.x)
+                    return
+                }
+            }
+            if settings.snowIntensity >= 0.7, penguin.shakingCooldown <= 0 {
+                penguin.shakingCooldown = TimeInterval.random(in: 7.0...12.0)
+                let effects = penguin.fsm.handle(.startShakingOffSnow)
+                if !effects.isEmpty {
+                    applyPenguinEffects(effects)
+                    penguin.position.y = feetY(on: ledge, at: penguin.position.x)
+                    return
+                }
+            }
+            if penguin.autonomousCooldown <= 0 {
+                penguin.autonomousCooldown = TimeInterval.random(in: 5.5...9.5)
+                if tryStartAutonomous(penguin, ledge: ledge, ledges: ledges) {
+                    penguin.position.y = feetY(on: ledge, at: penguin.position.x)
+                    return
+                }
+            }
+        }
+
         // Admire a snowman when encountering one on the same ledge.
         if let surfaceID = ledge.surface, !penguin.fsm.hovered {
             let snowmen = structures.values
@@ -1333,21 +2054,18 @@ final class InteractiveScene: SKScene {
             return
         }
 
-        // Periodically switch between the window top and the Dock.
+        // Periodically switch between the focused window, nearby background windows and the Dock.
         penguin.patrolTimeLeft -= dt
         if penguin.patrolTimeLeft <= 0 {
             penguin.patrolTimeLeft = TimeInterval.random(in: 5.0...9.0)
-            let alternatives = ledges.filter { $0.surface != ledge.surface && $0.span > 8 }
+            let alternatives = nearbyAlternatives(from: ledge, atX: penguin.position.x, ledges: ledges)
             if let next = alternatives.randomElement() {
                 startRelocation(penguin, to: next)
                 return
             }
         }
 
-        let range = ledge.minX...ledge.maxX
-        let clearance = CGFloat(settings.penguinSize) * 0.34
-        let surfaceObstacles = ledge.surface.map { obstacles(on: $0) } ?? []
-        let free = PenguinPatrolPlanner.freeSegments(in: range, obstacles: surfaceObstacles, clearance: clearance)
+        let free = freePatrolSegments(on: ledge, snowmenOnly: false)
         guard let choice = patrolChoice(x: penguin.position.x, facing: penguin.facing, segments: free) else {
             penguin.position.y = feetY(on: ledge, at: penguin.position.x)
             return
@@ -1367,13 +2085,138 @@ final class InteractiveScene: SKScene {
         } else {
             newX = max(newX, choice.target)
         }
-        newX = clamp(newX, range.lowerBound, range.upperBound)
+        newX = clamp(newX, ledge.minX, ledge.maxX)
         penguin.position.x = newX
         penguin.position.y = feetY(on: ledge, at: newX)
+        penguin.isWalking = true
 
         if abs(newX - choice.target) < 0.05 {
             penguin.facing = -penguin.facing
             penguin.node.setFacing(penguin.facing)
+        }
+    }
+
+    private func updateBellySlide(
+        _ penguin: PenguinRuntime,
+        ledge: PenguinLedge,
+        surface: SnowSurfaceID,
+        direction: CGFloat,
+        targetX: CGFloat,
+        dt: TimeInterval
+    ) {
+        guard surface == ledge.surface else {
+            penguin.position.y = feetY(on: ledge, at: penguin.position.x)
+            return
+        }
+        let speed = CGFloat(36.0 * 2.2 * energyProfile.penguinSpeedScale)
+        var newX = penguin.position.x + direction * speed * CGFloat(dt)
+        if direction > 0 {
+            newX = min(newX, targetX)
+        } else {
+            newX = max(newX, targetX)
+        }
+        newX = clamp(newX, ledge.minX, ledge.maxX)
+        let moved = abs(newX - penguin.position.x)
+        penguin.position.x = newX
+        penguin.position.y = feetY(on: ledge, at: newX)
+        penguin.facing = direction >= 0 ? 1 : -1
+        penguin.isWalking = false
+
+        penguin.trailTimer += dt
+        if penguin.trailTimer >= 0.04, moved > 0.01 {
+            penguin.trailTimer = 0
+            let trailPoint = CGPoint(
+                x: newX - direction * CGFloat(settings.penguinSize) * 0.35,
+                y: penguin.position.y + 3
+            )
+            spawnSnowTrailPuff(at: trailPoint, direction: direction)
+        }
+    }
+
+    private func updateBuildingSnowman(
+        _ penguin: PenguinRuntime,
+        ledge: PenguinLedge,
+        surface: SnowSurfaceID,
+        targetX: CGFloat,
+        stage: Int,
+        dt: TimeInterval
+    ) {
+        guard let runtime = surfaces[surface], runtime.isLive else {
+            penguin.position.y = feetY(on: ledge, at: penguin.position.x)
+            return
+        }
+        // Stand beside the construction spot and face it.
+        let approachedFromLeft = penguin.position.x <= targetX
+        let standOffset = CGFloat(settings.penguinSize) * 0.42 + 10
+        let standX = clamp(targetX + (approachedFromLeft ? -standOffset : standOffset), ledge.minX, ledge.maxX)
+        let dx = standX - penguin.position.x
+        let speed = CGFloat(36.0 * energyProfile.penguinSpeedScale)
+        if abs(dx) > 1.5 {
+            let step = min(abs(dx), speed * CGFloat(dt))
+            penguin.position.x += dx > 0 ? step : -step
+            penguin.facing = dx > 0 ? 1 : -1
+            penguin.isWalking = true
+        } else {
+            penguin.facing = targetX >= penguin.position.x ? 1 : -1
+            penguin.isWalking = false
+        }
+        penguin.position.x = clamp(penguin.position.x, ledge.minX, ledge.maxX)
+        penguin.position.y = feetY(on: ledge, at: penguin.position.x)
+
+        // Carve snow from the cap around the construction spot.
+        let capX = clamp(targetX - runtime.localX, 0, runtime.width)
+        let radius = 15 + CGFloat(stage) * 1.5
+        let removed = runtime.heightmap.removeSnow(atX: capX, radius: radius, maxArea: Float(150.0 * dt) + 0.6)
+        if removed > 0 {
+            runtime.dirty = true
+            runtime.forceRedraw = true
+            refreshStructures(on: surface)
+        }
+
+        // Little snow puffs while rolling/shaping each ball.
+        penguin.fxTimer -= dt
+        if penguin.fxTimer <= 0 {
+            penguin.fxTimer = 0.22
+            let snowY = runtime.localY + CGFloat(runtime.heightmap.height(atX: capX)) + 4
+            spawnSmallSnowParticle(
+                at: CGPoint(x: targetX, y: snowY),
+                velocity: CGVector(
+                    dx: -penguin.facing * CGFloat.random(in: 12...36),
+                    dy: CGFloat.random(in: 24...60)
+                ),
+                radius: CGFloat.random(in: 1.2...2.4),
+                lifetime: 0.45,
+                gravity: -320
+            )
+        }
+
+        penguin.buildStageTimer += dt
+        if penguin.buildStageTimer >= 1.25 {
+            penguin.buildStageTimer = 0
+            applyPenguinEffects(penguin.fsm.handle(.advanceBuildingSnowman))
+        }
+    }
+
+    private func updatePenguinAmbientFx(_ penguin: PenguinRuntime, dt: TimeInterval) {
+        switch penguin.fsm.state {
+        case .dancing:
+            penguin.fxTimer -= dt
+            if penguin.fxTimer <= 0 {
+                penguin.fxTimer = 0.55
+                spawnEmoji("🎵", at: penguin.position, count: 1, yOffset: CGFloat(settings.penguinSize) + 8)
+            }
+        case .shakingOffSnow:
+            penguin.fxTimer -= dt
+            if penguin.fxTimer <= 0 {
+                penguin.fxTimer = 0.3
+                spawnSnowBurst(
+                    at: CGPoint(x: penguin.position.x, y: penguin.position.y + CGFloat(settings.penguinSize) * 0.65),
+                    radius: 8,
+                    count: 3
+                )
+            }
+        default:
+            break
         }
     }
 
@@ -1386,6 +2229,7 @@ final class InteractiveScene: SKScene {
         guard let surfaceID = ledge.surface, let runtime = surfaces[surfaceID], runtime.isLive else { return false }
         let bx = brushX(for: penguin, ledge: ledge)
         let capX = bx - runtime.localX
+        guard capX >= 0, capX <= runtime.width, isVisibleLocalX(capX, on: runtime) else { return false }
         guard runtime.heightmap.height(atX: capX) > 4.0 else { return false }
 
         // Do not shovel under or right next to any placed snow structure.
@@ -1403,6 +2247,7 @@ final class InteractiveScene: SKScene {
         guard let ledge = penguin.ledge, let surfaceID = ledge.surface, let runtime = surfaces[surfaceID], runtime.isLive else { return }
         let bx = brushX(for: penguin, ledge: ledge)
         let capX = bx - runtime.localX
+        guard capX >= 0, capX <= runtime.width, isVisibleLocalX(capX, on: runtime) else { return }
         let radius = 13 + CGFloat(settings.penguinSize) * 0.12
         let removed = runtime.heightmap.removeSnow(atX: capX, radius: radius, maxArea: Float(650.0 * max(0, deltaTime)) + 4)
         if removed > 0 {
@@ -1412,48 +2257,178 @@ final class InteractiveScene: SKScene {
         }
     }
 
+    // MARK: - Drag-and-drop fall physics
+
     private func startPenguinFall(_ penguin: PenguinRuntime) {
-        let ledges = availableLedges()
-        let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
-
-        if let current = penguin.ledge, let surface = current.surface, surface.isDock {
-            penguin.fallLandingSurface = surface
-            penguin.fallLandingX = clamp(penguin.position.x, current.minX, current.maxX)
-        } else if let dock = ledges.first(where: { $0.surface?.isDock == true }) {
-            penguin.fallLandingSurface = dock.surface
-            penguin.fallLandingX = clamp(penguin.position.x, dock.minX, dock.maxX)
+        let startY: CGFloat
+        let velocityY: CGFloat
+        if case .falling(let y, let vy) = penguin.fsm.state {
+            startY = y
+            velocityY = vy
         } else {
-            penguin.fallLandingSurface = nil
-            penguin.fallLandingX = clamp(penguin.position.x, fallback.minX, fallback.maxX)
+            startY = penguin.position.y
+            velocityY = 0
         }
-
         penguin.relocation = nil
-        penguin.fallVelocity = CGVector(dx: 0, dy: 190)
+        penguin.fallStartY = startY
+        penguin.fallStartVelocityY = velocityY
+        penguin.fallVelocity = CGVector(dx: 0, dy: velocityY)
         penguin.isBodyFalling = true
+        penguin.buriedSurface = nil
+        penguin.fallLandingSurface = nil
+        penguin.fallLandingX = penguin.position.x
         penguin.node.stopAnimations()
         penguin.node.zRotation = 0
     }
 
-    private func updatePenguinFall(_ penguin: PenguinRuntime, ledges: [PenguinLedge], fallback: PenguinLedge, dt: TimeInterval) {
+    private func updatePenguinFall(_ penguin: PenguinRuntime, dt: TimeInterval) {
         guard penguin.isBodyFalling else { return }
-        let targetLedge = ledges.first(where: { $0.surface == penguin.fallLandingSurface }) ?? fallback
-        let landingX = clamp(penguin.fallLandingX, targetLedge.minX, targetLedge.maxX)
-        let landingY = feetY(on: targetLedge, at: landingX)
-
+        let oldY = penguin.position.y
         penguin.fallVelocity.dy -= fallGravity * CGFloat(dt)
-        penguin.position.y += penguin.fallVelocity.dy * CGFloat(dt)
-        penguin.position.x += (landingX - penguin.position.x) * CGFloat(min(1, dt * 10))
-        penguin.node.zRotation = min(1.25, penguin.node.zRotation + CGFloat(dt) * 3.2)
+        let newY = oldY + penguin.fallVelocity.dy * CGFloat(dt)
+        penguin.node.zRotation = 0
 
-        if penguin.position.y <= landingY, penguin.fallVelocity.dy < 0 {
-            penguin.position = CGPoint(x: landingX, y: landingY)
-            penguin.ledge = targetLedge
+        if penguin.fallVelocity.dy <= 0,
+           let landing = firstLandingSurface(x: penguin.position.x, fromY: oldY, toY: newY) {
+            landPenguin(penguin, on: landing.runtime, landingX: landing.x, topY: landing.topY)
+            return
+        }
+
+        penguin.position.y = newY
+        if newY <= 0 {
+            let bottomLedge = PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
+            let landingX = clamp(penguin.position.x, bottomLedge.minX, bottomLedge.maxX)
+            let dropHeight = max(0, penguin.fallStartY - bottomLedge.hardY)
+            penguin.position = CGPoint(x: landingX, y: bottomLedge.hardY)
+            penguin.ledge = bottomLedge
             penguin.isBodyFalling = false
             penguin.fallVelocity = .zero
-            penguin.node.zRotation = 0
+            penguin.fallLandingSurface = nil
+            penguin.fallLandingX = landingX
+            penguin.buriedSurface = nil
             penguin.patrolTimeLeft = TimeInterval.random(in: 5.0...9.0)
-            applyPenguinEffects(penguin.fsm.handle(.landed))
+            applyPenguinEffects(penguin.fsm.handle(.landedWithImpact(dropHeight: dropHeight, snowHeight: 0)))
         }
+    }
+
+    private func firstLandingSurface(
+        x: CGFloat,
+        fromY: CGFloat,
+        toY: CGFloat
+    ) -> (runtime: SurfaceRuntime, x: CGFloat, topY: CGFloat)? {
+        var best: (runtime: SurfaceRuntime, x: CGFloat, topY: CGFloat)?
+        for runtime in surfaces.values where runtime.isLive {
+            let capX = x - runtime.localX
+            guard capX >= 0, capX <= runtime.width else { continue }
+            guard isVisibleLocalX(capX, on: runtime) else { continue }
+            let topY = runtime.localY + CGFloat(runtime.heightmap.height(atX: capX))
+            guard fromY >= topY - 0.5, toY <= topY else { continue }
+            if best == nil || topY > best!.topY {
+                best = (runtime, x, topY)
+            }
+        }
+        return best
+    }
+
+    private func landPenguin(_ penguin: PenguinRuntime, on runtime: SurfaceRuntime, landingX: CGFloat, topY: CGFloat) {
+        let localCapX = clamp(landingX - runtime.localX, 0, runtime.width)
+        let snowHeight = runtime.heightmap.height(atX: localCapX)
+        let dropHeight = max(0, penguin.fallStartY - topY)
+
+        penguin.position = CGPoint(x: landingX, y: topY)
+        penguin.ledge = PenguinLedge(
+            surface: runtime.id,
+            localX: runtime.localX,
+            hardY: runtime.localY,
+            width: runtime.width
+        )
+        penguin.isBodyFalling = false
+        penguin.fallVelocity = .zero
+        penguin.node.zRotation = 0
+        penguin.fallLandingSurface = runtime.id
+        penguin.fallLandingX = landingX
+        penguin.patrolTimeLeft = TimeInterval.random(in: 5.0...9.0)
+        applyPenguinEffects(penguin.fsm.handle(.landedWithImpact(dropHeight: dropHeight, snowHeight: snowHeight)))
+    }
+
+    // MARK: - State transitions and effects
+
+    private func synchronizePenguinState(_ penguin: PenguinRuntime) {
+        let oldState = penguin.lastState
+        let newState = penguin.fsm.state
+        guard oldState != newState else { return }
+        penguin.lastState = newState
+
+        if case .buildingSnowman = oldState, case .buildingSnowman = newState {
+            penguin.buildStageTimer = 0
+        }
+
+        switch newState {
+        case .buriedInSnow:
+            compressSnowUnderPenguin(penguin, count: 16)
+            penguin.buriedSurface = penguin.ledge?.surface
+        case .emergingFromSnow:
+            penguin.buriedSurface = nil
+        case .grabbed:
+            penguin.isBodyFalling = false
+            penguin.fallVelocity = .zero
+            penguin.relocation = nil
+        case .petting:
+            if case .buildingSnowman(let surface, let targetX, let stage) = oldState, stage >= 2 {
+                completeAutonomousSnowman(on: surface, atX: targetX)
+            }
+        case .bellySliding:
+            penguin.trailTimer = 0
+        default:
+            break
+        }
+    }
+
+    private func compressSnowUnderPenguin(_ penguin: PenguinRuntime, count: Int) {
+        guard let ledge = penguin.ledge, let surfaceID = ledge.surface,
+              let runtime = surfaces[surfaceID], runtime.isLive else {
+            spawnSnowBurst(
+                at: CGPoint(x: penguin.position.x, y: penguin.position.y + 2),
+                radius: 12,
+                count: count
+            )
+            return
+        }
+        let capX = clamp(penguin.position.x - runtime.localX, 0, runtime.width)
+        let localHeight = runtime.heightmap.height(atX: capX)
+        let compression = min(max(3, localHeight * 0.38), 8)
+        runtime.heightmap.compress(atX: capX, radius: 16, compression: compression, ridge: compression * 0.45)
+        runtime.dirty = true
+        runtime.forceRedraw = true
+        runtime.capNode.update(heightmap: runtime.heightmap)
+        refreshStructures(on: surfaceID)
+        spawnSnowBurst(
+            at: CGPoint(x: penguin.position.x, y: runtime.localY + CGFloat(localHeight) + 2),
+            radius: 18,
+            count: count
+        )
+    }
+
+    private func completeAutonomousSnowman(on surface: SnowSurfaceID, atX targetX: CGFloat) {
+        guard let runtime = surfaces[surface], runtime.isLive else { return }
+        var anchorX = clamp(targetX - runtime.localX, 24, max(24, runtime.width - 24))
+        for other in structures.values where other.surface == surface {
+            let otherX = other.anchorX
+            if abs(otherX - anchorX) < other.maxRadius + 34 {
+                let direction: CGFloat = anchorX >= otherX ? 1 : -1
+                anchorX = clamp(otherX + direction * (other.maxRadius + 40), 24, max(24, runtime.width - 24))
+            }
+        }
+        var model = PlacedSnowStack(surface: surface, anchorX: anchorX)
+        var rng = SystemRandomNumberGenerator()
+        _ = SnowmanBuilder.appendTier(radius: 32, to: &model, using: &rng)
+        _ = SnowmanBuilder.appendTier(radius: 22, to: &model, using: &rng)
+        _ = SnowmanBuilder.appendTier(radius: 14, to: &model, using: &rng)
+        addStructure(model: model, anchorX: anchorX)
+        if let stack = structures[model.id] {
+            finishSnowmanAssembly(stack)
+        }
+        structuresDidMutate()
     }
 
     private func applyPenguinEffects(_ effects: [PenguinEffect]) {
@@ -1466,6 +2441,8 @@ final class InteractiveScene: SKScene {
                 spawnEmoji("❤️", at: penguin.position, count: 2, yOffset: CGFloat(settings.penguinSize) + 12)
             case .emitStars:
                 spawnEmoji("✨", at: penguin.position, count: 2, yOffset: CGFloat(settings.penguinSize) + 16)
+            case .emitNotes:
+                spawnEmoji("🎵", at: penguin.position, count: 2, yOffset: CGFloat(settings.penguinSize) + 10)
             case .emitPuff:
                 spawnSnowBurst(at: CGPoint(x: penguin.position.x, y: penguin.position.y + CGFloat(settings.penguinSize) * 0.4), radius: 8, count: 5)
             case .shake:
@@ -1482,6 +2459,88 @@ final class InteractiveScene: SKScene {
                 break
             }
         }
+        synchronizePenguinState(penguin)
+        syncPenguinNode(penguin)
+    }
+
+    // MARK: - Context menu commands
+
+    func triggerMenuCommand(_ command: PenguinMenuCommand) {
+        guard let penguin else { return }
+        if penguin.fsm.hovered {
+            applyPenguinEffects(penguin.fsm.handle(.cursorExited))
+        }
+        let ledges = availableLedges()
+        let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
+        if penguin.ledge == nil {
+            let start = ledges.first ?? fallback
+            let x = nearestVisibleX(to: start.midX, on: start)
+            penguin.ledge = start
+            penguin.position = CGPoint(x: x, y: feetY(on: start, at: x))
+        }
+        let ledge = penguin.ledge ?? fallback
+        let pointX = penguin.position.x
+
+        func resetToPatrolIfNeeded() {
+            switch penguin.fsm.state {
+            case .idle, .patrolling, .shoveling:
+                break
+            default:
+                applyPenguinEffects(penguin.fsm.handle(.startWalking))
+            }
+        }
+
+        switch command {
+        case .idle:
+            applyPenguinEffects(penguin.fsm.handle(.startIdle))
+        case .walk:
+            applyPenguinEffects(penguin.fsm.handle(.startWalking))
+            penguin.patrolTimeLeft = TimeInterval.random(in: 5.0...8.0)
+        case .bellySlide:
+            resetToPatrolIfNeeded()
+            if let surfaceID = ledge.surface, let runtime = surfaces[surfaceID] {
+                let mid = runtime.localX + runtime.width / 2
+                let direction: CGFloat = pointX <= mid ? 1 : -1
+                let target = clamp(pointX + direction * 80, ledge.minX, ledge.maxX)
+                applyPenguinEffects(penguin.fsm.handle(.startBellySliding(surface: surfaceID, direction: direction, targetX: target)))
+            }
+        case .shovel:
+            applyPenguinEffects(penguin.fsm.handle(.startWalking))
+            applyPenguinEffects(penguin.fsm.handle(.beginShoveling))
+        case .roll:
+            resetToPatrolIfNeeded()
+            if let surfaceID = ledge.surface {
+                let free = freePatrolSegments(on: ledge, snowmenOnly: false)
+                let target: CGFloat
+                if let segment = free.first(where: { $0.contains(pointX + 40) }) {
+                    target = clamp(pointX + 40, segment.lowerBound, segment.upperBound)
+                } else if let segment = free.first {
+                    target = (segment.lowerBound + segment.upperBound) / 2
+                } else {
+                    target = clamp(pointX + 40, ledge.minX, ledge.maxX)
+                }
+                applyPenguinEffects(penguin.fsm.handle(.startBuildingSnowman(surface: surfaceID, targetX: target)))
+            }
+        case .diveEmerge:
+            resetToPatrolIfNeeded()
+            if let surfaceID = ledge.surface {
+                applyPenguinEffects(penguin.fsm.handle(.startDivingInSnow(surface: surfaceID, targetX: pointX)))
+            }
+        case .dance:
+            applyPenguinEffects(penguin.fsm.handle(.startDancing(duration: 3.0)))
+        case .snowfall:
+            applyPenguinEffects(penguin.fsm.handle(.startShakingOffSnow))
+        case .nervous:
+            applyPenguinEffects(penguin.fsm.handle(.startNervous))
+        case .happy:
+            applyPenguinEffects(penguin.fsm.handle(.startHappy))
+        case .angry:
+            applyPenguinEffects(penguin.fsm.handle(.startAngry))
+        default:
+            break
+        }
+        rebuildInteractiveBounds()
+        notifyReasonsIfChanged()
     }
 }
 

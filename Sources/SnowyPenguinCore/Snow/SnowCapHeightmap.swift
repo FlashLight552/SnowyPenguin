@@ -80,16 +80,92 @@ public struct SnowCapHeightmap: Equatable {
 
     /// Accumulates snow. Cells in the soft-shoulder zones grow more slowly via `edgeWeight(atX:)`,
     /// producing a smooth, rounded profile at both ends instead of sharp cut-offs.
-    public mutating func accumulate(deltaTime: TimeInterval, rate: Float, ceiling: Float? = nil) {
+    /// When `segments` is supplied (local x ranges of an uncovered top edge), only cells whose
+    /// centres lie in those segments receive new snow; covered or hidden parts stay untouched.
+    public mutating func accumulate(
+        deltaTime: TimeInterval,
+        rate: Float,
+        ceiling: Float? = nil,
+        segments: [ClosedRange<CGFloat>]? = nil
+    ) {
         guard deltaTime > 0, rate != 0, !heights.isEmpty else { return }
         let limit = max(0, min(ceiling ?? maxHeight, maxHeight))
         let baseDelta = Float(deltaTime) * rate
         for index in heights.indices {
             let centerX = min(width, (CGFloat(index) + 0.5) * cellWidth)
+            if let segments, !segments.contains(where: { $0.contains(centerX) }) { continue }
             let weight = edgeWeight(atX: centerX)
             let delta = baseDelta * weight
             heights[index] = min(limit, max(0, heights[index] + delta))
         }
+    }
+
+    /// Truncates snow outside the given local x segments (e.g. when a background window is covered
+    /// by another window). Returns the removed snow area in square points.
+    @discardableResult
+    public mutating func truncate(outside segments: [ClosedRange<CGFloat>]) -> Float {
+        guard !heights.isEmpty else { return 0 }
+        var removed: Float = 0
+        for index in heights.indices {
+            let value = heights[index]
+            guard value > 0 else { continue }
+            let centerX = (CGFloat(index) + 0.5) * cellWidth
+            if !segments.contains(where: { $0.contains(centerX) }) {
+                removed += value * Float(cellWidth)
+                heights[index] = 0
+            }
+        }
+        return removed
+    }
+
+    /// Reduces every height by a fixed fraction (0...1). Used for smooth snow shedding while a
+    /// window is dragged. Returns the removed snow area in square points.
+    @discardableResult
+    public mutating func shed(fraction: Float) -> Float {
+        let clamped = min(max(fraction, 0), 1)
+        guard clamped > 0, !heights.isEmpty else { return 0 }
+        var removed: Float = 0
+        for index in heights.indices {
+            let value = heights[index]
+            guard value > 0 else { continue }
+            let delta = value * clamped
+            heights[index] = value - delta
+            if heights[index] < 0.0001 { heights[index] = 0 }
+            removed += delta * Float(cellWidth)
+        }
+        return removed
+    }
+
+    /// Sheds snow proportionally to how far and how fast the hosting window has moved during the
+    /// latest geometry update. Returns the removed snow area in square points.
+    @discardableResult
+    public mutating func shed(windowDistance: CGFloat, speed: CGFloat) -> Float {
+        let distance = max(0, windowDistance)
+        let clampedSpeed = max(0, speed)
+        guard distance > 0.01 || clampedSpeed > 0.01 else { return 0 }
+        let speedFactor = Float(min(1, clampedSpeed / 1500))
+        let fraction = min(0.25, Float(distance) * (0.0012 + 0.0009 * speedFactor))
+        return shed(fraction: fraction)
+    }
+
+    /// Deep-snow footprint: compresses the centre around `x` and pushes displaced snow into soft
+    /// ridges to both sides, mimicking a penguin plunging into a drift.
+    public mutating func compress(atX x: CGFloat, radius: CGFloat, compression: Float, ridge: Float) {
+        guard radius > 0, !heights.isEmpty, compression > 0 else { return }
+        let sigma = max(radius, cellWidth)
+        var updated = heights
+        for index in heights.indices {
+            let centerX = (CGFloat(index) + 0.5) * cellWidth
+            let dx = (centerX - x) / sigma
+            let dip = expf(-0.5 * Float(dx * dx))
+            let ridgeOffset = (abs(dx) - 1.2) / 0.5
+            let side = expf(-0.5 * Float(ridgeOffset * ridgeOffset))
+            let weight = edgeWeight(atX: centerX)
+            var height = heights[index] - compression * dip * weight + ridge * side * weight
+            height = min(maxHeight, max(0, height))
+            updated[index] = height
+        }
+        heights = updated
     }
 
     public mutating func melt(deltaTime: TimeInterval, rate: Float, floor: Float = 0) {

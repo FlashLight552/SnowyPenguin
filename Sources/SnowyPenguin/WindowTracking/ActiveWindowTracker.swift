@@ -1,7 +1,24 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import QuartzCore
 import SnowyPenguinCore
+
+private final class ActiveDragGate {
+    private var lastPassed: CFTimeInterval = 0
+    private let interval: CFTimeInterval = 1.0 / 30.0
+
+    func shouldPass() -> Bool {
+        let now = CACurrentMediaTime()
+        guard now - lastPassed >= interval else { return false }
+        lastPassed = now
+        return true
+    }
+
+    func reset() {
+        lastPassed = 0
+    }
+}
 
 /// Tracks only the currently focused external window using NSWorkspace activation notifications
 /// and AXObserver notifications. No timers or periodic window scans are used.
@@ -11,9 +28,13 @@ final class ActiveWindowTracker {
     let pinnedRegistry = PinnedWindowRegistry()
 
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var dragGlobalMonitor: Any?
+    private var dragLocalMonitor: Any?
+    private let dragGate = ActiveDragGate()
     private var observer: AXWindowObserver?
 
     private var currentPID: pid_t?
+    private var currentBundleIdentifier: String?
     private var currentAppElement: AXUIElement?
     private var activeRef: WindowReference?
     private var currentSnapshot: ActiveWindowSnapshot?
@@ -22,7 +43,9 @@ final class ActiveWindowTracker {
     private var started = false
 
     private static let windowNotifications = [
+        kAXMovedNotification,
         kAXWindowMovedNotification,
+        kAXResizedNotification,
         kAXWindowResizedNotification,
         kAXWindowMiniaturizedNotification,
         kAXWindowDeminiaturizedNotification,
@@ -67,18 +90,65 @@ final class ActiveWindowTracker {
             self?.handleHide(app.processIdentifier)
         })
 
+        installDragMonitors()
         refreshFromFrontmost()
     }
 
     func stop() {
         guard started else { return }
         started = false
+        removeDragMonitors()
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.forEach { center.removeObserver($0) }
         workspaceObservers.removeAll()
         teardownCurrent()
         pinnedRegistry.noteActiveWindow(nil)
         emit(nil)
+    }
+
+    // MARK: - Live drag updates (~30 Hz)
+
+    private func installDragMonitors() {
+        guard dragGlobalMonitor == nil, dragLocalMonitor == nil else { return }
+        let gate = dragGate
+        dragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            let isUp = event.type == .leftMouseUp
+            if isUp {
+                gate.reset()
+                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
+            } else {
+                guard gate.shouldPass() else { return }
+                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
+            }
+        }
+        dragLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            let isUp = event.type == .leftMouseUp
+            if isUp {
+                gate.reset()
+                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
+            } else if gate.shouldPass() {
+                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
+            }
+            return event
+        }
+    }
+
+    private func removeDragMonitors() {
+        if let dragGlobalMonitor {
+            NSEvent.removeMonitor(dragGlobalMonitor)
+            self.dragGlobalMonitor = nil
+        }
+        if let dragLocalMonitor {
+            NSEvent.removeMonitor(dragLocalMonitor)
+            self.dragLocalMonitor = nil
+        }
+    }
+
+    private func publishActiveFrameDuringDrag() {
+        guard started, let ref = activeRef, observer != nil else { return }
+        guard !AXGeometry.isMinimized(ref.windowElement) else { return }
+        isMinimized = false
+        publishFrame(for: ref)
     }
 
     /// Called after the Accessibility permission is granted or revoked.
@@ -123,6 +193,7 @@ final class ActiveWindowTracker {
         AXGeometry.configureTimeout(appElement, seconds: 0.2)
 
         currentPID = pid
+        currentBundleIdentifier = app.bundleIdentifier
         currentAppElement = appElement
 
         guard let observer = AXWindowObserver(pid: pid, handler: { [weak self] notification, element in
@@ -168,6 +239,7 @@ final class ActiveWindowTracker {
         activeRef = nil
         currentAppElement = nil
         currentPID = nil
+        currentBundleIdentifier = nil
         isMinimized = false
     }
 
@@ -188,6 +260,17 @@ final class ActiveWindowTracker {
             return
         }
         AXGeometry.configureTimeout(window, seconds: 0.2)
+
+        // Finder's desktop has no normal window: treat it as "no focused window" so snow keeps
+        // falling across the whole screen (empty active mask) and fullscreen pause is not armed.
+        if currentBundleIdentifier == "com.apple.finder",
+           !Self.finderHasNormalFocusedWindow(appElement: appElement, focusedWindow: window) {
+            activeRef = nil
+            isMinimized = false
+            pinnedRegistry.noteActiveWindow(nil)
+            emit(nil)
+            return
+        }
 
         if !forceNewToken, let existing = activeRef, CFEqual(existing.windowElement, window) {
             isMinimized = AXGeometry.isMinimized(window)
@@ -233,7 +316,42 @@ final class ActiveWindowTracker {
             emit(nil)
             return
         }
-        emit(ActiveWindowSnapshot(token: ref.token, frame: frame))
+        emit(ActiveWindowSnapshot(token: ref.token, frame: frame, bundleIdentifier: currentBundleIdentifier))
+    }
+
+    /// Finds a normal Finder document window. The desktop window (subrole AXDesktop or a
+    /// screen-covering window without a standard-window subrole) does not count.
+    private static func finderHasNormalFocusedWindow(appElement: AXUIElement, focusedWindow: AXUIElement) -> Bool {
+        let standardSubrole = kAXStandardWindowSubrole as String
+        let focusedSubrole = (AXGeometry.copyAttribute(focusedWindow, kAXSubroleAttribute) as? String) ?? ""
+        if focusedSubrole == "AXDesktop" { return false }
+
+        let screens = ScreenProvider.currentScreens()
+        if let frame = AXGeometry.appKitFrame(of: focusedWindow),
+           ScreenGeometry.isFullscreen(windowFrame: frame, screens: screens) {
+            // A screen-covering Finder window without a desktop subrole is the desktop backdrop,
+            // not a normal Finder document window.
+            return false
+        }
+        if focusedSubrole == standardSubrole { return true }
+
+        if let windowsValue = AXGeometry.copyAttribute(appElement, kAXWindowsAttribute),
+           CFGetTypeID(windowsValue) == CFArrayGetTypeID(),
+           let windows = windowsValue as? [AXUIElement] {
+            for window in windows {
+                let subrole = (AXGeometry.copyAttribute(window, kAXSubroleAttribute) as? String) ?? ""
+                if subrole == standardSubrole { return true }
+            }
+        }
+
+        // If the focused window has no explicit desktop subrole, a non-screen-covering frame
+        // still identifies a normal Finder window.
+        if let frame = AXGeometry.appKitFrame(of: focusedWindow) {
+            if !ScreenGeometry.isFullscreen(windowFrame: frame, screens: screens) {
+                return true
+            }
+        }
+        return false
     }
 
     private func emit(_ snapshot: ActiveWindowSnapshot?) {
@@ -253,7 +371,8 @@ final class ActiveWindowTracker {
         guard let ref = activeRef, CFEqual(element, ref.windowElement) else { return }
 
         switch notification {
-        case kAXWindowMovedNotification, kAXWindowResizedNotification:
+        case kAXMovedNotification, kAXWindowMovedNotification,
+             kAXResizedNotification, kAXWindowResizedNotification:
             if AXGeometry.isMinimized(ref.windowElement) {
                 if !isMinimized {
                     isMinimized = true

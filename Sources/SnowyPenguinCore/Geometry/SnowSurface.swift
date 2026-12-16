@@ -33,13 +33,30 @@ public struct SurfaceLayout: Equatable {
     /// Live surfaces accumulate snow, can be rolled on and are patrolled by the penguin.
     /// Frozen surfaces only exist while they carry snow structures and simply move with their host.
     public let isLive: Bool
+    /// Background windows snow independently of the focused-window behavior and are only
+    /// snowed on along their uncovered top-edge segments.
+    public let isBackground: Bool
+    /// Global x ranges of the top edge that are not covered by higher windows.
+    /// `nil` means the whole edge is visible.
+    public let visibleXSegments: [ClosedRange<CGFloat>]?
 
-    public init(id: SnowSurfaceID, screenID: UInt32, baseX: CGFloat, topY: CGFloat, width: CGFloat, isLive: Bool) {
+    public init(
+        id: SnowSurfaceID,
+        screenID: UInt32,
+        baseX: CGFloat,
+        topY: CGFloat,
+        width: CGFloat,
+        isLive: Bool,
+        isBackground: Bool = false,
+        visibleXSegments: [ClosedRange<CGFloat>]? = nil
+    ) {
         self.id = id
         self.screenID = screenID
         self.baseX = baseX
         self.topY = topY
         self.width = width
         self.isLive = isLive
+        self.isBackground = isBackground
+        self.visibleXSegments = visibleXSegments
     }
 }

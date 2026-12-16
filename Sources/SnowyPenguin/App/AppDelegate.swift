@@ -7,8 +7,10 @@ import SnowyPenguinCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let store = SettingsStore()
     private var menuBarController: MenuBarController?
+    private var penguinMenuController: PenguinContextMenuController?
     private var coordinator: OverlayCoordinator?
     private var windowTracker: ActiveWindowTracker?
+    private var visibleWindowTracker: VisibleWindowTracker?
     private var dockTracker: DockTracker?
     private var systemMonitor: SystemStateMonitor?
     private var powerMonitor: PowerStateMonitor?
@@ -20,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var energyProfile: EnergyProfile = .normal
     private var accessibilityGranted = false
     private var lastActiveSnapshot: ActiveWindowSnapshot?
+    private var lastSnowIntensity: Double = SnowSettings.defaultSnowIntensity
     private var started = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -113,8 +116,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 7. Menu bar UI.
-        menuBarController = MenuBarController(store: store)
+        // 7. Menu bar UI + shared right-click context menu.
+        let menuController = PenguinContextMenuController()
+        menuController.currentScale = { [weak self] in self?.store.settings.penguinSize ?? SnowSettings.defaultPenguinSize }
+        menuController.isSnowfallEnabled = { [weak self] in (self?.store.settings.snowIntensity ?? 0) > 0.001 }
+        menuController.isMeltingEnabled = { [weak self] in self?.store.settings.focusBehavior == .melt }
+        menuController.onCommand = { [weak self] command in
+            self?.handlePenguinCommand(command)
+        }
+        penguinMenuController = menuController
+        coordinator.contextMenuProvider = { [weak menuController] in menuController?.makeMenu() }
+        menuBarController = MenuBarController(store: store, contextMenuController: menuController)
 
         // 8. Self-updater (GitHub Releases). The initial check is delayed and one-shot.
         let updater = UpdateController(autoUpdateEnabled: store.settings.autoUpdateEnabled)
@@ -137,6 +149,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         windowTracker?.stop()
         windowTracker = nil
+        visibleWindowTracker?.stop()
+        visibleWindowTracker = nil
         dockTracker?.stop()
         dockTracker = nil
         systemMonitor?.stop()
@@ -180,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyAccessibility(trusted)
         if trusted {
             windowTracker?.refreshFromFrontmost()
+            visibleWindowTracker?.refresh()
             dockTracker?.refresh()
         }
         powerMonitor?.refresh()
@@ -200,20 +215,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updatePause(.accessibilityUnavailable, active: !trusted)
 
         if trusted {
+            startVisibleWindowTrackerIfNeeded()
             if windowTracker == nil {
                 startWindowTracker()
             } else if !wasTrusted {
                 windowTracker?.refreshFromFrontmost()
             }
+            visibleWindowTracker?.refresh()
             dockTracker?.refresh()
         } else {
             windowTracker?.stop()
             windowTracker = nil
+            visibleWindowTracker?.stop()
+            visibleWindowTracker = nil
             lastActiveSnapshot = nil
             coordinator?.clearAllSnowStructures()
             coordinator?.handleActiveWindow(nil)
+            coordinator?.handleVisibleBackgroundWindows([])
             updatePause(.fullscreen, active: false)
         }
+    }
+
+    private func startVisibleWindowTrackerIfNeeded() {
+        guard visibleWindowTracker == nil else { return }
+        let tracker = VisibleWindowTracker()
+        tracker.onChange = { [weak self] snapshots in
+            Task { @MainActor in
+                self?.coordinator?.handleVisibleBackgroundWindows(snapshots)
+            }
+        }
+        visibleWindowTracker = tracker
+        tracker.start()
     }
 
     private func startWindowTracker() {
@@ -226,11 +258,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.pinnedRegistry.onUpdate = { [weak self] snapshot in
             Task { @MainActor in
                 self?.coordinator?.handlePinnedWindowUpdate(snapshot)
+                self?.visibleWindowTracker?.refresh()
             }
         }
         tracker.pinnedRegistry.onRemove = { [weak self] token in
             Task { @MainActor in
                 self?.coordinator?.handlePinnedWindowRemoved(token)
+                self?.visibleWindowTracker?.refresh()
             }
         }
         windowTracker = tracker
@@ -243,6 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastActiveSnapshot = snapshot
         coordinator?.handleActiveWindow(snapshot)
         evaluateFullscreen(for: snapshot)
+        visibleWindowTracker?.refresh()
     }
 
     private func evaluateFullscreen(for snapshot: ActiveWindowSnapshot?) {
@@ -250,11 +285,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updatePause(.fullscreen, active: false)
             return
         }
+        // Finder desktop (no normal Finder window) must never arm the fullscreen pause.
         let isFullscreen = ScreenGeometry.isFullscreen(
             windowFrame: snapshot.frame,
             screens: ScreenProvider.currentScreens()
         )
+        if snapshot.bundleIdentifier == "com.apple.finder", isFullscreen {
+            updatePause(.fullscreen, active: false)
+            return
+        }
         updatePause(.fullscreen, active: isFullscreen)
+    }
+
+    // MARK: - Context menu commands
+
+    private func handlePenguinCommand(_ command: PenguinMenuCommand) {
+        switch command {
+        case .toggleSnowfall:
+            var updated = store.settings
+            if updated.snowIntensity > 0.001 {
+                lastSnowIntensity = updated.snowIntensity
+                updated.snowIntensity = 0
+            } else {
+                updated.snowIntensity = max(0.55, lastSnowIntensity)
+            }
+            store.settings = updated
+        case .toggleMelting:
+            var updated = store.settings
+            updated.focusBehavior = updated.focusBehavior == .melt ? .accumulate : .melt
+            store.settings = updated
+        case .scaleSmall:
+            var updated = store.settings
+            updated.penguinSize = 40
+            store.settings = updated
+        case .scaleMedium:
+            var updated = store.settings
+            updated.penguinSize = 56
+            store.settings = updated
+        case .scaleLarge:
+            var updated = store.settings
+            updated.penguinSize = 76
+            store.settings = updated
+        default:
+            coordinator?.triggerPenguinCommand(command)
+        }
     }
 
     // MARK: - System / power events

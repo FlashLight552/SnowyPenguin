@@ -6,6 +6,7 @@ import SnowyPenguinCore
 final class SnowStackNode: SKNode {
     private var tierNodes: [SnowballNode] = []
     private let highlightNode = SKShapeNode()
+    private let ghostPreviewNode = SKShapeNode()
 
     init(radii: [CGFloat]) {
         super.init()
@@ -18,6 +19,13 @@ final class SnowStackNode: SKNode {
         highlightNode.isHidden = true
         highlightNode.zPosition = -1
         addChild(highlightNode)
+
+        ghostPreviewNode.fillColor = NSColor(calibratedRed: 0.94, green: 0.98, blue: 1.0, alpha: 0.22)
+        ghostPreviewNode.strokeColor = NSColor(calibratedRed: 0.72, green: 0.87, blue: 1.0, alpha: 0.9)
+        ghostPreviewNode.lineWidth = 1.8
+        ghostPreviewNode.isHidden = true
+        ghostPreviewNode.zPosition = -2
+        addChild(ghostPreviewNode)
 
         update(radii: radii)
     }
@@ -54,5 +62,20 @@ final class SnowStackNode: SKNode {
 
     func hideSnapHighlight() {
         highlightNode.isHidden = true
+    }
+
+    /// Semi-transparent ghost outline showing where the held ball would sit once snapped.
+    func showGhostPreview(center: CGPoint, ballRadius: CGFloat) {
+        let radius = max(5, ballRadius)
+        ghostPreviewNode.path = CGPath(
+            ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2),
+            transform: nil
+        )
+        ghostPreviewNode.position = center
+        ghostPreviewNode.isHidden = false
+    }
+
+    func hideGhostPreview() {
+        ghostPreviewNode.isHidden = true
     }
 }

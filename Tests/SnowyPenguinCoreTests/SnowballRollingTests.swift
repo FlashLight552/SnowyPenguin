@@ -36,4 +36,57 @@ final class SnowballRollingTests: XCTestCase {
         XCTAssertEqual(SnowballRolling.remainingCapacityArea(from: 36), 0, accuracy: 0.001)
         XCTAssertEqual(SnowballRolling.remainingCapacityArea(from: 60), 0, accuracy: 0.001)
     }
+
+    func testSmartCapFromLargeBaseStopsNewBallAtMediumRadius() {
+        let surface = SnowSurfaceID.dock(screenID: 1)
+        let base = PlacedSnowStack(surface: surface, anchorX: 100, tiers: [SnowTier(radius: 32)])
+        let cap = SnowballRolling.smartCapRadius(for: base)
+        XCTAssertEqual(cap ?? 0, SnowballRolling.mediumCapRadius, accuracy: 0.001)
+        XCTAssertEqual(cap ?? 0, 26, accuracy: 0.001)
+
+        let grown = SnowballRolling.radius(afterCollectingArea: 100_000, currentRadius: 8, cap: cap)
+        XCTAssertEqual(grown, 26, accuracy: 0.001)
+        XCTAssertEqual(SnowballRolling.remainingCapacityArea(from: 26, cap: cap), 0, accuracy: 0.001)
+        XCTAssertGreaterThan(SnowballRolling.remainingCapacityArea(from: 8, cap: cap), 0)
+    }
+
+    func testSmartCapFromLargeAndMediumStackStopsNewBallAtSmallRadius() {
+        let surface = SnowSurfaceID.dock(screenID: 1)
+        let stack = PlacedSnowStack(
+            surface: surface,
+            anchorX: 100,
+            tiers: [SnowTier(radius: 32), SnowTier(radius: 22)]
+        )
+        let cap = SnowballRolling.smartCapRadius(for: stack)
+        XCTAssertEqual(cap ?? 0, SnowballRolling.smallCapRadius, accuracy: 0.001)
+        XCTAssertEqual(cap ?? 0, 16, accuracy: 0.001)
+        let grown = SnowballRolling.radius(afterCollectingArea: 100_000, currentRadius: 8, cap: cap)
+        XCTAssertEqual(grown, 16, accuracy: 0.001)
+    }
+
+    func testSmartCapIgnoresMediumBaseCompleteStacksAndOtherSurfaces() {
+        let surface = SnowSurfaceID.dock(screenID: 1)
+        let otherSurface = SnowSurfaceID.dock(screenID: 2)
+        let mediumBase = PlacedSnowStack(surface: surface, anchorX: 10, tiers: [SnowTier(radius: 22)])
+        XCTAssertNil(SnowballRolling.smartCapRadius(for: mediumBase))
+
+        var complete = PlacedSnowStack(
+            surface: surface,
+            anchorX: 30,
+            tiers: [SnowTier(radius: 32), SnowTier(radius: 22), SnowTier(radius: 14)]
+        )
+        complete.appearance = SnowmanAppearance(hat: .topHat, scarf: .red)
+        XCTAssertNil(SnowballRolling.smartCapRadius(for: complete))
+
+        let base = PlacedSnowStack(surface: surface, anchorX: 100, tiers: [SnowTier(radius: 30)])
+        let twoTier = PlacedSnowStack(surface: surface, anchorX: 200, tiers: [SnowTier(radius: 34), SnowTier(radius: 20)])
+        let other = PlacedSnowStack(surface: otherSurface, anchorX: 50, tiers: [SnowTier(radius: 32)])
+        let combined = SnowballRolling.smartCapRadius(for: [base, twoTier, complete, other], on: surface)
+        XCTAssertEqual(combined ?? 0, 16, accuracy: 0.001)
+        XCTAssertNil(SnowballRolling.smartCapRadius(for: [other], on: surface))
+
+        // Without any unfinished stack the ball grows to the regular maximum.
+        let free = SnowballRolling.radius(afterCollectingArea: 100_000, currentRadius: 8, cap: nil)
+        XCTAssertEqual(free, 36, accuracy: 0.001)
+    }
 }

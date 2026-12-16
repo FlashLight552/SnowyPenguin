@@ -28,20 +28,49 @@ public enum SnowballRolling {
         max(12, radius * 0.9)
     }
 
+    /// Smart caps for unfinished snowman stacks on a surface:
+    /// a large base ball caps the next ball at the medium maximum (~26 pt);
+    /// a large+medium stack caps the head at the small maximum (~16 pt).
+    public static let mediumCapRadius: CGFloat = 26
+    public static let smallCapRadius: CGFloat = 16
+
     /// Cross-section area still needed to reach the maximum radius.
-    public static func remainingCapacityArea(from radius: CGFloat) -> Float {
-        let clamped = min(maximumRadius, max(minimumRadius, radius))
-        return Float.pi * Float(maximumRadius * maximumRadius - clamped * clamped)
+    public static func remainingCapacityArea(from radius: CGFloat, cap: CGFloat? = nil) -> Float {
+        let maxRadius = min(maximumRadius, max(minimumRadius, cap ?? maximumRadius))
+        let clamped = min(maxRadius, max(minimumRadius, radius))
+        return Float.pi * Float(maxRadius * maxRadius - clamped * clamped)
     }
 
     /// Converts collected snow area into a new ball radius, clamped to 8...36 pt.
-    public static func radius(afterCollectingArea area: Float, currentRadius: CGFloat) -> CGFloat {
-        guard area > 0 else { return min(maximumRadius, max(minimumRadius, currentRadius)) }
-        let clamped = min(maximumRadius, max(minimumRadius, currentRadius))
+    /// When `cap` is supplied (smart snowman cap), growth stops at that radius instead.
+    public static func radius(afterCollectingArea area: Float, currentRadius: CGFloat, cap: CGFloat? = nil) -> CGFloat {
+        let maxRadius = min(maximumRadius, max(minimumRadius, cap ?? maximumRadius))
+        guard area > 0 else { return min(maxRadius, max(minimumRadius, currentRadius)) }
+        let clamped = min(maxRadius, max(minimumRadius, currentRadius))
         let currentArea = Float.pi * Float(clamped * clamped)
         let newArea = currentArea + area
         let newRadius = sqrt(max(0, newArea) / Float.pi)
-        return min(maximumRadius, max(minimumRadius, CGFloat(newRadius)))
+        return min(maxRadius, max(minimumRadius, CGFloat(newRadius)))
+    }
+
+    /// Smart cap imposed by one unfinished stack, if it expects another tier.
+    public static func smartCapRadius(for stack: PlacedSnowStack) -> CGFloat? {
+        guard !stack.isComplete, let expected = SnowmanBuilder.nextExpectedSize(for: stack.tiers) else {
+            return nil
+        }
+        switch expected {
+        case .medium: return mediumCapRadius
+        case .small: return smallCapRadius
+        case .large: return nil
+        }
+    }
+
+    /// Smallest smart cap imposed by unfinished stacks on a surface.
+    public static func smartCapRadius(for stacks: [PlacedSnowStack], on surface: SnowSurfaceID) -> CGFloat? {
+        let caps = stacks
+            .filter { $0.surface == surface && !$0.isComplete }
+            .compactMap { smartCapRadius(for: $0) }
+        return caps.min()
     }
 
     public static func areaToGrow(from startRadius: CGFloat, to endRadius: CGFloat) -> Float {

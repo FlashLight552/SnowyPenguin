@@ -71,6 +71,33 @@ final class SnowmanBuilderTests: XCTestCase {
         XCTAssertEqual(SnowmanBuilder.stackHeight(radii: radii), centers[2].y + 12, accuracy: 0.001)
     }
 
+    func testGhostPreviewOnlyShowsForNeededBallSize() {
+        var rng = SeededGenerator(state: 11)
+        var stack = PlacedSnowStack(surface: surface, anchorX: 100)
+        XCTAssertNil(SnowmanBuilder.ghostPreviewCenter(for: stack, anchorX: 100, baseY: 300, rollingRadius: 22))
+        XCTAssertTrue(SnowmanBuilder.appendTier(radius: 32, to: &stack, using: &rng))
+
+        // Large base expects a medium ball; a medium rolling ball previews above the base.
+        guard let mediumGhost = SnowmanBuilder.ghostPreviewCenter(
+            for: stack,
+            anchorX: 100,
+            baseY: 300,
+            rollingRadius: 22
+        ) else {
+            return XCTFail("Expected ghost preview for a required medium ball")
+        }
+        XCTAssertEqual(mediumGhost.x, 100, accuracy: 0.001)
+        XCTAssertGreaterThan(mediumGhost.y, 300 + 32)
+        XCTAssertNil(SnowmanBuilder.ghostPreviewCenter(for: stack, anchorX: 100, baseY: 300, rollingRadius: 12))
+        XCTAssertNil(SnowmanBuilder.ghostPreviewCenter(for: stack, anchorX: 100, baseY: 300, rollingRadius: 30))
+
+        // Two tiers expect a small head ball.
+        XCTAssertTrue(SnowmanBuilder.appendTier(radius: 22, to: &stack, using: &rng))
+        XCTAssertNotNil(SnowmanBuilder.ghostPreviewCenter(for: stack, anchorX: 100, baseY: 300, rollingRadius: 12))
+        XCTAssertNil(SnowmanBuilder.ghostPreviewCenter(for: stack, anchorX: 100, baseY: 300, rollingRadius: 22))
+        XCTAssertEqual(SnowmanBuilder.rollingCapRadius(for: stack) ?? 0, 16, accuracy: 0.001)
+    }
+
     func testMagneticSnapRequiresCorrectSizeAndHoveringFromAbove() {
         var rng = SeededGenerator(state: 5)
         var stack = PlacedSnowStack(surface: surface, anchorX: 100)

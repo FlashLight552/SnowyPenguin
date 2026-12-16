@@ -143,6 +143,33 @@ public enum SnowmanBuilder {
         return SnapResult(stackID: stack.id, socketCenter: socket.center, tierIndex: stack.tiers.count)
     }
 
+    /// Smart rolling radius cap imposed by one unfinished stack, if it expects another tier.
+    public static func rollingCapRadius(for stack: PlacedSnowStack) -> CGFloat? {
+        SnowballRolling.smartCapRadius(for: stack)
+    }
+
+    /// Smallest smart rolling cap imposed by unfinished stacks on a surface.
+    public static func rollingCapRadius(for stacks: [PlacedSnowStack], on surface: SnowSurfaceID) -> CGFloat? {
+        SnowballRolling.smartCapRadius(for: stacks, on: surface)
+    }
+
+    /// Semi-transparent ghost preview position above an unfinished stack while a ball of the
+    /// needed size class is being rolled. Returns nil when the stack is complete, expects nothing,
+    /// or the rolled ball has the wrong size class.
+    public static func ghostPreviewCenter(
+        for stack: PlacedSnowStack,
+        anchorX: CGFloat,
+        baseY: CGFloat,
+        rollingRadius: CGFloat
+    ) -> CGPoint? {
+        guard !stack.isComplete,
+              let expected = nextExpectedSize(for: stack.tiers),
+              SnowballSizeClass.classify(radius: rollingRadius) == expected else { return nil }
+        let centers = relativeTierCenters(radii: stack.radii + [rollingRadius])
+        guard let last = centers.last else { return nil }
+        return CGPoint(x: anchorX, y: baseY + last.y)
+    }
+
     /// Appends a tier. When the third (small) tier completes a large→medium→small stack,
     /// a random appearance is generated and the stack becomes a snowman.
     @discardableResult

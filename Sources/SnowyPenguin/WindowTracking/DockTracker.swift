@@ -88,22 +88,22 @@ final class DockTracker {
         ensureAXObserver(for: dockPID)
 
         var result: [UInt32: DockGeometry] = [:]
-        if let actualRect = readDockWindowRect(pid: dockPID, screens: screens) {
-            let host = ScreenGeometry.screen(containing: actualRect, screens: reservedScreens)
-                ?? ScreenGeometry.screen(containing: actualRect, screens: screens)
-            if let host {
-                let edge: DockGeometry.Edge
-                if actualRect.width >= actualRect.height {
-                    edge = .bottom
-                } else {
-                    edge = actualRect.midX < host.frame.midX ? .left : .right
-                }
-                result[host.id] = DockGeometry(edge: edge, dockRect: actualRect)
+        let actualRects = readDockWindowRects(pid: dockPID, screens: screens)
+        for (screenID, actualRect) in actualRects {
+            guard let host = screens.first(where: { $0.id == screenID }) else { continue }
+            let edge: DockGeometry.Edge
+            if actualRect.width >= actualRect.height {
+                edge = .bottom
+            } else {
+                edge = actualRect.midX < host.frame.midX ? .left : .right
             }
+            // The ledge is the Dock's top edge. For a bottom Dock this equals
+            // `screen.visibleFrame.minY`, placing penguin/cap above the Dock top.
+            result[host.id] = DockGeometry(edge: edge, dockRect: actualRect)
         }
 
-        // Fill any reserved screen (or a configuration where the Dock window is not readable)
-        // with the visibleFrame-derived geometry.
+        // Fill every reserved screen (each connected display with a persistent Dock, including
+        // when the Dock window is not readable) with visibleFrame-derived geometry.
         for screen in reservedScreens where result[screen.id] == nil {
             if let geometry = ScreenGeometry.fallbackDockGeometry(for: screen) {
                 result[screen.id] = geometry
@@ -118,15 +118,15 @@ final class DockTracker {
         onChange?(geometry)
     }
 
-    private func readDockWindowRect(pid: pid_t, screens: [ScreenDescriptor]) -> CGRect? {
+    /// Reads the Dock window rectangle for every connected display (multi-monitor Docks are
+    /// separate windows). Returns AppKit-global rects keyed by screen id.
+    private func readDockWindowRects(pid: pid_t, screens: [ScreenDescriptor]) -> [UInt32: CGRect] {
         guard let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
+            return [:]
         }
         let dockLayer = Int(CGWindowLevelForKey(.dockWindow))
-        var bestRect: CGRect?
-        var bestArea: CGFloat = 0
-        var fallbackRect: CGRect?
-        var fallbackArea: CGFloat = 0
+        let primaryHeight = ScreenProvider.primaryScreenHeight
+        var bestByScreen: [UInt32: (rect: CGRect, area: CGFloat, isDockLayer: Bool)] = [:]
 
         for info in infoList {
             guard
@@ -146,20 +146,23 @@ final class DockTracker {
             let cgRect = CGRect(x: x, y: y, width: width, height: height)
             guard cgRect.width > 40, cgRect.height > 20, cgRect.width.isFinite, cgRect.height.isFinite else { continue }
 
+            let appKitRect = ScreenGeometry.appKitRect(fromAX: cgRect, primaryScreenHeight: primaryHeight)
+            guard let host = ScreenGeometry.screen(containing: appKitRect, screens: screens) else { continue }
+            let isDockLayer = layer == dockLayer
             let area = cgRect.width * cgRect.height
-            if layer == dockLayer {
-                if area > bestArea {
-                    bestArea = area
-                    bestRect = cgRect
-                }
-            } else if area > fallbackArea {
-                fallbackArea = area
-                fallbackRect = cgRect
+            if let existing = bestByScreen[host.id] {
+                // Prefer a real Dock-layer window; otherwise keep the largest candidate on this screen.
+                if existing.isDockLayer && !isDockLayer { continue }
+                if existing.isDockLayer == isDockLayer && area <= existing.area { continue }
             }
+            bestByScreen[host.id] = (appKitRect, area, isDockLayer)
         }
 
-        guard let cgRect = bestRect ?? fallbackRect else { return nil }
-        return ScreenGeometry.appKitRect(fromAX: cgRect, primaryScreenHeight: ScreenProvider.primaryScreenHeight)
+        var result: [UInt32: CGRect] = [:]
+        for (id, entry) in bestByScreen {
+            result[id] = entry.rect
+        }
+        return result
     }
 
     private func ensureAXObserver(for pid: pid_t) {
@@ -172,7 +175,9 @@ final class DockTracker {
         guard let observer = AXWindowObserver(pid: pid, handler: { [weak self] _, _ in
             self?.refresh()
         }) else { return }
+        observer.add(element: appElement, notification: kAXMovedNotification)
         observer.add(element: appElement, notification: kAXWindowMovedNotification)
+        observer.add(element: appElement, notification: kAXResizedNotification)
         observer.add(element: appElement, notification: kAXWindowResizedNotification)
         observer.add(element: appElement, notification: kAXFocusedWindowChangedNotification)
         axObserver = observer

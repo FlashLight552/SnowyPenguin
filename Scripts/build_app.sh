@@ -50,6 +50,7 @@ if [[ "$UNIVERSAL" -eq 1 ]]; then
     X86_BIN_DIR="$(build_slice x86_64)"
     ARM_BIN="$ARM_BIN_DIR/SnowyPenguin"
     X86_BIN="$X86_BIN_DIR/SnowyPenguin"
+    RESOURCE_BIN_DIR="$ARM_BIN_DIR"
 
     if [[ ! -x "$ARM_BIN" || ! -x "$X86_BIN" ]]; then
         echo "error: one of the architecture slices is missing ($ARM_BIN / $X86_BIN)" >&2
@@ -63,10 +64,27 @@ else
     BIN_DIR="$(swift build --package-path "$ROOT" -c release --show-bin-path)"
     cp "$BIN_DIR/SnowyPenguin" "$APP/Contents/MacOS/SnowyPenguin"
     lipo -info "$APP/Contents/MacOS/SnowyPenguin" || true
+    RESOURCE_BIN_DIR="$BIN_DIR"
 fi
 
 chmod +x "$APP/Contents/MacOS/SnowyPenguin"
 cp "$ROOT/Support/Info.plist" "$APP/Contents/Info.plist"
+
+# Copy SwiftPM resource bundles (penguin sprite PNGs) into Contents/Resources so Bundle.module
+# resolves them inside the packaged .app.
+shopt -s nullglob
+for bundle in "$RESOURCE_BIN_DIR"/*.bundle; do
+    if [[ -d "$bundle" ]]; then
+        echo "==> Copying resource bundle: $(basename "$bundle")"
+        cp -R "$bundle" "$APP/Contents/Resources/"
+    fi
+done
+shopt -u nullglob
+SPRITE_DIR="$(find "$APP/Contents/Resources" -type d -name PenguinSprites -print -quit 2>/dev/null || true)"
+if [[ -z "$SPRITE_DIR" || ! -d "$SPRITE_DIR" ]]; then
+    echo "error: penguin sprite resource bundle was not copied into $APP/Contents/Resources" >&2
+    exit 1
+fi
 
 if [[ -n "${MARKETING_VERSION:-}" ]]; then
     # Accept both "1.2.3" and a tag-like "v1.2.3"; the app version must stay numeric for the updater.

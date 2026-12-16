@@ -41,9 +41,15 @@ final class ScreenGeometryTests: XCTestCase {
         let dock = ScreenGeometry.fallbackDockGeometry(for: screen)
         XCTAssertEqual(dock?.edge, .bottom)
         XCTAssertEqual(dock?.ledgeY ?? 0, 80, accuracy: 0.001)
+        // The ledge sits exactly on the Dock's top edge (visibleFrame.minY in AppKit).
+        XCTAssertEqual(dock?.ledgeY ?? -1, screen.visibleFrame.minY, accuracy: 0.001)
         XCTAssertEqual(dock?.xRange.lowerBound ?? -1, 0, accuracy: 0.001)
         XCTAssertEqual(dock?.xRange.upperBound ?? -1, 1440, accuracy: 0.001)
         XCTAssertTrue(ScreenGeometry.hasReservedDockSpace(screen))
+
+        let actual = DockGeometry(edge: .bottom, dockRect: CGRect(x: 400, y: 0, width: 640, height: 80))
+        XCTAssertEqual(actual.ledgeY, actual.dockRect.maxY)
+        XCTAssertEqual(actual.ledgeY, 80, accuracy: 0.001)
     }
 
     func testAutoHiddenDockHasNoReservedSpaceOrFallback() {

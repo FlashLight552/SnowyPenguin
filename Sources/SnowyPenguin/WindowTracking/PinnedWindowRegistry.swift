@@ -92,7 +92,9 @@ final class PinnedWindowRegistry {
             self?.handle(notification: notification, token: token)
         }) else { return }
 
+        observer.add(element: ref.windowElement, notification: kAXMovedNotification)
         observer.add(element: ref.windowElement, notification: kAXWindowMovedNotification)
+        observer.add(element: ref.windowElement, notification: kAXResizedNotification)
         observer.add(element: ref.windowElement, notification: kAXWindowResizedNotification)
         observer.add(element: ref.windowElement, notification: kAXWindowMiniaturizedNotification)
         observer.add(element: ref.windowElement, notification: kAXWindowDeminiaturizedNotification)
@@ -110,7 +112,9 @@ final class PinnedWindowRegistry {
         guard pinned.contains(token), let ref = storedRefs[token] else { return }
 
         switch notification {
-        case kAXWindowMovedNotification, kAXWindowResizedNotification, kAXWindowDeminiaturizedNotification:
+        case kAXMovedNotification, kAXWindowMovedNotification,
+             kAXResizedNotification, kAXWindowResizedNotification,
+             kAXWindowDeminiaturizedNotification:
             if AXGeometry.isMinimized(ref.windowElement) {
                 removePinnedToken(token)
             } else {

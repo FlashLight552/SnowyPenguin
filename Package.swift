@@ -19,6 +19,9 @@ let package = Package(
             name: "SnowyPenguin",
             dependencies: ["SnowyPenguinCore"],
             path: "Sources/SnowyPenguin",
+            resources: [
+                .copy("Resources/PenguinSprites")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),

@@ -7,9 +7,11 @@ final class MenuBarController: NSObject {
     private let statusItem: NSStatusItem
     private let popover = NSPopover()
     private let store: SettingsStore
+    private let contextMenuController: PenguinContextMenuController
 
-    init(store: SettingsStore) {
+    init(store: SettingsStore, contextMenuController: PenguinContextMenuController) {
         self.store = store
+        self.contextMenuController = contextMenuController
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
 
@@ -20,6 +22,7 @@ final class MenuBarController: NSObject {
             button.toolTip = "SnowyPenguin"
             button.target = self
             button.action = #selector(togglePopover(_:))
+            _ = button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
         popover.behavior = .transient
@@ -29,6 +32,11 @@ final class MenuBarController: NSObject {
     }
 
     @objc private func togglePopover(_ sender: Any?) {
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp || event.type == .rightMouseDown {
+            closePopover()
+            showContextMenu()
+            return
+        }
         if popover.isShown {
             popover.performClose(sender)
         } else {
@@ -36,6 +44,12 @@ final class MenuBarController: NSObject {
             guard let button = statusItem.button else { return }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
+    }
+
+    private func showContextMenu() {
+        guard let button = statusItem.button else { return }
+        let menu = contextMenuController.makeMenu()
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
     }
 
     func closePopover() {

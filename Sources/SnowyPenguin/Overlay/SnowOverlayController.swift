@@ -10,6 +10,8 @@ final class SnowOverlayController {
     let screen: ScreenDescriptor
 
     private let contentSize: CGSize
+    /// Screen-local rectangle below the menu bar that may contain falling snow.
+    private let snowContentRect: CGRect
     private let window: NSWindow
     private let containerLayer = CALayer()
     private let maskLayer = CAShapeLayer()
@@ -21,14 +23,20 @@ final class SnowOverlayController {
 
     init(screen: ScreenDescriptor, settings: SnowSettings, profile: EnergyProfile) {
         self.screen = screen
-        self.contentSize = CGSize(width: max(1, screen.frame.width), height: max(1, screen.frame.height))
+        let contentSize = CGSize(width: max(1, screen.frame.width), height: max(1, screen.frame.height))
+        self.contentSize = contentSize
+        // Clamp the emitter and its clip layer to `visibleFrame.maxY` so snow never falls over
+        // the top menu bar, even on displays with a tall notch/menu bar.
+        let topLocalY = min(contentSize.height, max(1, screen.visibleFrame.maxY - screen.frame.minY))
+        let snowRect = CGRect(x: 0, y: 0, width: contentSize.width, height: topLocalY)
+        self.snowContentRect = snowRect
         self.window = NSWindow(
             contentRect: screen.frame,
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
-        self.emitter = SnowEmitterController(size: contentSize, settings: settings, profile: profile)
+        self.emitter = SnowEmitterController(size: snowRect.size, settings: settings, profile: profile)
         configureWindow()
         configureLayers()
         // A fresh overlay starts paused; the coordinator's first applyStageState() decides whether to show it.
@@ -46,7 +54,8 @@ final class SnowOverlayController {
         window.isMovable = false
         window.isMovableByWindowBackground = false
         window.acceptsMouseMovedEvents = false
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)))
+        // Above the Dock, below the top menu bar.
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         window.setFrame(screen.frame, display: false)
 
@@ -58,20 +67,20 @@ final class SnowOverlayController {
     }
 
     private func configureLayers() {
-        let bounds = CGRect(origin: .zero, size: contentSize)
+        let snowBounds = CGRect(origin: .zero, size: snowContentRect.size)
         let scale = screen.backingScaleFactor
 
-        containerLayer.frame = bounds
+        containerLayer.frame = snowContentRect
         containerLayer.masksToBounds = true
         containerLayer.contentsScale = scale
         window.contentView?.layer?.addSublayer(containerLayer)
 
-        emitter.layer.frame = bounds
+        emitter.layer.frame = snowBounds
         emitter.layer.contentsScale = scale
-        emitter.updateSize(contentSize)
+        emitter.updateSize(snowContentRect.size)
         containerLayer.addSublayer(emitter.layer)
 
-        maskLayer.frame = bounds
+        maskLayer.frame = snowBounds
         maskLayer.contentsScale = scale
         maskLayer.fillRule = .evenOdd
         maskLayer.fillColor = NSColor.white.cgColor
@@ -93,11 +102,15 @@ final class SnowOverlayController {
     }
 
     private func updateMask() {
-        let bounds = CGRect(origin: .zero, size: contentSize)
+        let bounds = CGRect(origin: .zero, size: snowContentRect.size)
         let path = CGMutablePath()
         path.addRect(bounds)
         if let hole = holeLocalRect {
-            path.addRect(hole)
+            let localHole = hole.offsetBy(dx: -snowContentRect.minX, dy: -snowContentRect.minY)
+            let clipped = localHole.intersection(bounds)
+            if !clipped.isNull, clipped.width > 0.5, clipped.height > 0.5 {
+                path.addRect(clipped)
+            }
         }
         maskLayer.frame = bounds
         maskLayer.path = path

@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import SpriteKit
 import SnowyPenguinCore
 
@@ -12,9 +13,120 @@ private func penguinEllipse(width: CGFloat, height: CGFloat, fill: NSColor, stro
     return node
 }
 
-/// Vector penguin with switchable facial emotions. Origin is at its feet; canonical height is 60 pt.
+/// Frame-based penguin animations backed by the 48 PNG sprites in
+/// `Resources/PenguinSprites/`. Frame counts and timing mirror the sprite sheet.
+enum PenguinAnimation: String, CaseIterable, Equatable {
+    case idle
+    case walk
+    case shovel
+    case roll
+    case happy
+    case angry
+    case hit
+    case bellySlide = "belly_slide"
+    case dance
+    case dive
+    case emerge
+    case nervous
+    case snowfall
+
+    var frameCount: Int {
+        switch self {
+        case .idle: return 4
+        case .walk: return 6
+        case .shovel: return 4
+        case .roll: return 4
+        case .happy: return 3
+        case .angry: return 3
+        case .hit: return 4
+        case .bellySlide: return 4
+        case .dance: return 4
+        case .dive: return 4
+        case .emerge: return 4
+        case .nervous: return 4
+        case .snowfall: return 4
+        }
+    }
+
+    /// Seconds per frame.
+    var frameDuration: TimeInterval {
+        switch self {
+        case .idle: return 0.20
+        case .walk: return 0.12
+        case .shovel: return 0.16
+        case .roll: return 0.16
+        case .happy: return 0.18
+        case .angry: return 0.18
+        case .hit: return 0.13
+        case .bellySlide: return 0.11
+        case .dance: return 0.16
+        case .dive: return 0.13
+        case .emerge: return 0.14
+        case .nervous: return 0.12
+        case .snowfall: return 0.15
+        }
+    }
+
+    var loops: Bool {
+        switch self {
+        case .hit, .dive, .emerge, .snowfall:
+            return false
+        default:
+            return true
+        }
+    }
+
+    func textureName(index: Int) -> String {
+        "penguin_\(rawValue)_\(index)"
+    }
+}
+
+/// Loads every animation's frames once at startup from `Bundle.module`.
+/// Any animation whose files are missing is simply absent so `PenguinNode` can fall back to
+/// the procedural vector penguin for that animation.
+final class PenguinSpriteAtlas {
+    static let shared = PenguinSpriteAtlas()
+
+    let textures: [PenguinAnimation: [SKTexture]]
+
+    private init() {
+        var loaded: [PenguinAnimation: [SKTexture]] = [:]
+        for animation in PenguinAnimation.allCases {
+            var frames: [SKTexture] = []
+            var complete = true
+            for index in 0..<animation.frameCount {
+                let name = animation.textureName(index: index)
+                guard let url = Bundle.module.url(
+                    forResource: name,
+                    withExtension: "png",
+                    subdirectory: "PenguinSprites"
+                ), let image = NSImage(contentsOf: url) else {
+                    complete = false
+                    break
+                }
+                let texture = SKTexture(image: image)
+                texture.filteringMode = .nearest
+                frames.append(texture)
+            }
+            if complete, frames.count == animation.frameCount {
+                loaded[animation] = frames
+            }
+        }
+        self.textures = loaded
+    }
+
+    func hasTextures(for animation: PenguinAnimation) -> Bool {
+        textures[animation] != nil
+    }
+}
+
+/// Sprite-based penguin with a procedural vector fallback. Origin is at its feet;
+/// canonical height is 60 pt. The PNG sprites face right and are mirrored on the X axis
+/// for leftward motion through the rig's negative xScale.
 final class PenguinNode: SKNode {
     private let rig = SKNode()
+    private let vectorRig = SKNode()
+    private let sprite = SKSpriteNode()
     private let facePatch = SKShapeNode()
     private var eyeNodes: [SKShapeNode] = []
     private var browNodes: [SKShapeNode] = []
@@ -24,13 +136,28 @@ final class PenguinNode: SKNode {
     private let bodyDark = NSColor(calibratedRed: 0.075, green: 0.09, blue: 0.14, alpha: 1)
     private let beakOrange = NSColor(calibratedRed: 0.98, green: 0.55, blue: 0.12, alpha: 1)
     private var facing: CGFloat = 1
+    private var currentAnimation: PenguinAnimation?
+    private var currentAnimationLoops = true
+    private var currentFrameRange: ClosedRange<Int>?
+    private var currentEmotion: PenguinEmotion = .neutral
     private(set) var sizePoints: Double
 
     init(size: Double) {
         self.sizePoints = size
         super.init()
         isUserInteractionEnabled = false
+
+        rig.addChild(vectorRig)
+        // 144x144 PNG frames have ~4 pt bottom padding below the feet; anchor there so the
+        // penguin stands on the snow surface. 84 pt canonical size makes the visible body ~55 pt tall.
+        sprite.size = CGSize(width: 84, height: 84)
+        sprite.anchorPoint = CGPoint(x: 0.5, y: 0.028)
+        sprite.position = .zero
+        sprite.zPosition = 2
+        sprite.isHidden = true
+        rig.addChild(sprite)
         addChild(rig)
+
         buildCanonicalPenguin()
         setSize(size)
         setEmotion(.neutral)
@@ -45,15 +172,75 @@ final class PenguinNode: SKNode {
         let factor = CGFloat(sizePoints / 60.0)
         xScale = factor
         yScale = factor
-        rig.xScale = facing
+        let magnitude = abs(rig.xScale) < 0.0001 ? 1 : abs(rig.xScale)
+        rig.xScale = facing >= 0 ? magnitude : -magnitude
     }
 
     func setFacing(_ direction: CGFloat) {
-        facing = direction >= 0 ? 1 : -1
-        rig.xScale = facing
+        let newFacing: CGFloat = direction >= 0 ? 1 : -1
+        facing = newFacing
+        let magnitude = abs(rig.xScale) < 0.0001 ? 1 : abs(rig.xScale)
+        rig.xScale = newFacing > 0 ? magnitude : -magnitude
+    }
+
+    /// Plays one of the sprite-sheet animations. When the matching PNG frames are missing,
+    /// falls back to the procedural vector penguin.
+    func play(
+        _ animation: PenguinAnimation,
+        loop: Bool? = nil,
+        frameRange: ClosedRange<Int>? = nil,
+        force: Bool = false
+    ) {
+        let shouldLoop = loop ?? animation.loops
+        if !force,
+           currentAnimation == animation,
+           currentAnimationLoops == shouldLoop,
+           currentFrameRange == frameRange {
+            return
+        }
+        currentAnimation = animation
+        currentAnimationLoops = shouldLoop
+        currentFrameRange = frameRange
+
+        sprite.removeAction(forKey: "frameAnimation")
+        guard let allFrames = PenguinSpriteAtlas.shared.textures[animation], !allFrames.isEmpty else {
+            sprite.isHidden = true
+            vectorRig.isHidden = false
+            applyFallbackAnimation(animation)
+            updateEmotionLabelVisibility()
+            return
+        }
+
+        vectorRig.isHidden = true
+        sprite.isHidden = false
+        rig.removeAction(forKey: "fallback")
+
+        var frames = allFrames
+        if let range = frameRange {
+            let lower = max(0, min(allFrames.count - 1, range.lowerBound))
+            let upper = max(lower, min(allFrames.count - 1, range.upperBound))
+            frames = Array(allFrames[lower...upper])
+        }
+        guard !frames.isEmpty else { return }
+        sprite.texture = frames[0]
+
+        let animate = SKAction.animate(
+            with: frames,
+            timePerFrame: animation.frameDuration,
+            resize: false,
+            restore: false
+        )
+        if shouldLoop {
+            sprite.run(SKAction.repeatForever(animate), withKey: "frameAnimation")
+        } else {
+            // One-shot animations play through once and leave the last frame on screen.
+            sprite.run(animate, withKey: "frameAnimation")
+        }
+        updateEmotionLabelVisibility()
     }
 
     func setEmotion(_ emotion: PenguinEmotion) {
+        currentEmotion = emotion
         // Reset expression state.
         facePatch.fillColor = snowWhite
         for eye in eyeNodes {
@@ -105,7 +292,34 @@ final class PenguinNode: SKNode {
             emotionLabel.text = "😤"
         }
 
-        emotionLabel.isHidden = emotionLabel.text?.isEmpty ?? true
+        updateEmotionLabelVisibility()
+    }
+
+    private func updateEmotionLabelVisibility() {
+        if !sprite.isHidden {
+            emotionLabel.isHidden = true
+        } else {
+            emotionLabel.isHidden = emotionLabel.text?.isEmpty ?? true
+        }
+    }
+
+    private func applyFallbackAnimation(_ animation: PenguinAnimation) {
+        rig.removeAction(forKey: "fallback")
+        switch animation {
+        case .happy, .dance:
+            playPetBounce()
+            if animation == .dance {
+                let hop = SKAction.sequence([
+                    SKAction.moveBy(x: 0, y: 4, duration: 0.16),
+                    SKAction.moveBy(x: 0, y: -4, duration: 0.16)
+                ])
+                rig.run(SKAction.repeatForever(hop), withKey: "fallback")
+            }
+        case .angry, .hit, .nervous, .snowfall, .dive, .emerge, .bellySlide, .roll, .shovel, .walk, .idle:
+            if animation == .angry || animation == .hit || animation == .nervous || animation == .snowfall {
+                playShake()
+            }
+        }
     }
 
     func playShake() {
@@ -132,7 +346,7 @@ final class PenguinNode: SKNode {
         rig.removeAllActions()
         rig.zRotation = 0
         rig.position = .zero
-        rig.xScale = facing
+        setFacing(facing)
     }
 
     private func buildCanonicalPenguin() {
@@ -142,7 +356,7 @@ final class PenguinNode: SKNode {
             let foot = penguinEllipse(width: 12, height: 5, fill: footColor)
             foot.position = CGPoint(x: sign * 8, y: 2.4)
             foot.zPosition = 0.1
-            rig.addChild(foot)
+            vectorRig.addChild(foot)
         }
 
         // Flippers behind the body silhouette.
@@ -151,31 +365,31 @@ final class PenguinNode: SKNode {
             flipper.position = CGPoint(x: sign * 19, y: 25)
             flipper.zRotation = sign * 0.34
             flipper.zPosition = 0.4
-            rig.addChild(flipper)
+            vectorRig.addChild(flipper)
         }
 
         // Body and head.
         let body = penguinEllipse(width: 35, height: 43, fill: bodyDark)
         body.position = CGPoint(x: 0, y: 26)
         body.zPosition = 1
-        rig.addChild(body)
+        vectorRig.addChild(body)
 
         let head = penguinEllipse(width: 26, height: 25, fill: bodyDark)
         head.position = CGPoint(x: 0, y: 45.5)
         head.zPosition = 1.05
-        rig.addChild(head)
+        vectorRig.addChild(head)
 
         let belly = penguinEllipse(width: 23, height: 27, fill: snowWhite)
         belly.position = CGPoint(x: 0, y: 23)
         belly.zPosition = 1.2
-        rig.addChild(belly)
+        vectorRig.addChild(belly)
 
         facePatch.path = CGPath(ellipseIn: CGRect(x: -10.8, y: -8.2, width: 21.6, height: 16.4), transform: nil)
         facePatch.fillColor = snowWhite
         facePatch.strokeColor = .clear
         facePatch.position = CGPoint(x: 0, y: 44.4)
         facePatch.zPosition = 1.25
-        rig.addChild(facePatch)
+        vectorRig.addChild(facePatch)
 
         // Cheeks.
         let blush = NSColor(calibratedRed: 0.98, green: 0.55, blue: 0.62, alpha: 0.55)
@@ -183,7 +397,7 @@ final class PenguinNode: SKNode {
             let cheek = penguinEllipse(width: 4.6, height: 2.6, fill: blush)
             cheek.position = CGPoint(x: sign * 7.6, y: 41.6)
             cheek.zPosition = 1.3
-            rig.addChild(cheek)
+            vectorRig.addChild(cheek)
         }
 
         // Beak.
@@ -198,14 +412,14 @@ final class PenguinNode: SKNode {
         beak.lineWidth = 0.9
         beak.lineJoin = .round
         beak.zPosition = 1.45
-        rig.addChild(beak)
+        vectorRig.addChild(beak)
 
         // Eyes.
         for sign in [-1.0, 1.0] as [CGFloat] {
             let eye = penguinEllipse(width: 4.2, height: 4.8, fill: bodyDark)
             eye.position = CGPoint(x: sign * 5.3, y: 45.8)
             eye.zPosition = 1.6
-            rig.addChild(eye)
+            vectorRig.addChild(eye)
             eyeNodes.append(eye)
         }
 
@@ -222,7 +436,7 @@ final class PenguinNode: SKNode {
             brow.lineCap = .round
             brow.zPosition = 1.7
             brow.isHidden = true
-            rig.addChild(brow)
+            vectorRig.addChild(brow)
             browNodes.append(brow)
         }
 

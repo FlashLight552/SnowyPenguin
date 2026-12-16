@@ -15,6 +15,13 @@ struct ActiveWindowSnapshot: Equatable {
     let token: WindowToken
     /// AppKit global coordinates (bottom-left origin).
     let frame: CGRect
+    let bundleIdentifier: String?
+
+    init(token: WindowToken, frame: CGRect, bundleIdentifier: String? = nil) {
+        self.token = token
+        self.frame = frame
+        self.bundleIdentifier = bundleIdentifier
+    }
 }
 
 struct PinnedWindowSnapshot: Equatable {

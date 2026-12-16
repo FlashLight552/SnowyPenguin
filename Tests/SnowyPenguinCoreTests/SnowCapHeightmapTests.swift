@@ -119,4 +119,63 @@ final class SnowCapHeightmapTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(bounds.minX, 0)
         XCTAssertLessThanOrEqual(bounds.maxX, 64)
     }
+
+    func testAccumulateOnlyOnVisibleSegments() {
+        var map = SnowCapHeightmap(width: 160, cellWidth: 8)
+        map.accumulate(deltaTime: 2, rate: 10, segments: [0...40, 120...160])
+        XCTAssertGreaterThan(map.height(atX: 20), 5)
+        XCTAssertEqual(map.height(atX: 80), 0, accuracy: 0.001)
+        XCTAssertGreaterThan(map.height(atX: 140), 5)
+        XCTAssertLessThan(map.snowArea, 160 * 20)
+    }
+
+    func testTruncateRemovesSnowOutsideVisibleSegments() {
+        var map = SnowCapHeightmap(width: 160, cellWidth: 8)
+        map.accumulate(deltaTime: 2, rate: 10)
+        let before = map.snowArea
+        let removed = map.truncate(outside: [0...40])
+        XCTAssertGreaterThan(removed, 0)
+        XCTAssertLessThan(map.snowArea, before)
+        XCTAssertEqual(map.height(atX: 100), 0, accuracy: 0.001)
+        XCTAssertGreaterThan(map.height(atX: 20), 0)
+        XCTAssertEqual(map.snowArea, before - removed, accuracy: 0.01)
+    }
+
+    func testShedReducesHeightsProportionallyToDistanceAndSpeed() {
+        var map = SnowCapHeightmap(width: 200, cellWidth: 8)
+        map.accumulate(deltaTime: 2, rate: 10)
+        let beforePeak = map.peakHeight
+        let beforeArea = map.snowArea
+        let removed = map.shed(fraction: 0.25)
+        XCTAssertEqual(map.peakHeight, beforePeak * 0.75, accuracy: 0.01)
+        XCTAssertEqual(removed, beforeArea * 0.25, accuracy: 0.5)
+
+        let afterFraction = map.peakHeight
+        XCTAssertEqual(map.shed(windowDistance: 0, speed: 0), 0, accuracy: 0.0001)
+        let dragged = map.shed(windowDistance: 80, speed: 900)
+        XCTAssertGreaterThan(dragged, 0)
+        XCTAssertLessThan(map.peakHeight, afterFraction)
+
+        var fast = SnowCapHeightmap(width: 200, cellWidth: 8)
+        fast.accumulate(deltaTime: 2, rate: 10)
+        var slow = fast
+        _ = fast.shed(windowDistance: 60, speed: 1500)
+        _ = slow.shed(windowDistance: 60, speed: 100)
+        XCTAssertLessThan(fast.peakHeight, slow.peakHeight)
+    }
+
+    func testCompressDipsCenterAndPushesRidgesToSides() {
+        var map = SnowCapHeightmap(width: 240, cellWidth: 8, maxHeight: 48)
+        map.accumulate(deltaTime: 2, rate: 10)
+        let centerBefore = map.height(atX: 120)
+        let ridgeX: CGFloat = 120 + 24
+        let ridgeBefore = map.height(atX: ridgeX)
+        XCTAssertGreaterThan(centerBefore, 15)
+        XCTAssertGreaterThan(ridgeBefore, 15)
+
+        map.compress(atX: 120, radius: 20, compression: 6, ridge: 3.5)
+        XCTAssertLessThan(map.height(atX: 120), centerBefore - 3)
+        XCTAssertGreaterThan(map.height(atX: ridgeX), ridgeBefore)
+        XCTAssertGreaterThanOrEqual(map.height(atX: 120), 0)
+    }
 }

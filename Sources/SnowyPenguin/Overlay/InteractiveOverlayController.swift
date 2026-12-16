@@ -9,6 +9,7 @@ final class InteractiveSKView: SKView {
     var onMouseDown: ((CGPoint) -> Void)?
     var onMouseDragged: ((CGPoint) -> Void)?
     var onMouseUp: ((CGPoint) -> Void)?
+    var onRightMouseDown: ((CGPoint) -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -27,6 +28,10 @@ final class InteractiveSKView: SKView {
     override func mouseUp(with event: NSEvent) {
         onMouseUp?(convert(event.locationInWindow, from: nil))
     }
+
+    override func rightMouseDown(with event: NSEvent) {
+        onRightMouseDown?(convert(event.locationInWindow, from: nil))
+    }
 }
 
 /// Borderless non-activating panel that never becomes key or main.
@@ -42,6 +47,8 @@ final class InteractiveOverlayController {
     let scene: InteractiveScene
     let panel: InteractivePanel
     let skView: InteractiveSKView
+    /// Supplies the penguin context menu for right-clicks on the penguin.
+    var contextMenuProvider: (() -> NSMenu?)?
 
     private var isVisible = false
     private var isInteractive = false
@@ -80,7 +87,8 @@ final class InteractiveOverlayController {
         panel.isMovableByWindowBackground = false
         panel.becomesKeyOnlyIfNeeded = true
         panel.acceptsMouseMovedEvents = true
-        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.floatingWindow)) + 1)
+        // Above the Dock, below the top menu bar.
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         panel.setFrame(screen.frame, display: false)
         panel.contentView = skView
@@ -99,6 +107,12 @@ final class InteractiveOverlayController {
         view.onMouseDown = { [weak interactiveScene] point in interactiveScene?.beginInteraction(at: point) }
         view.onMouseDragged = { [weak interactiveScene] point in interactiveScene?.updateInteraction(to: point) }
         view.onMouseUp = { [weak interactiveScene] point in interactiveScene?.endInteraction(at: point) }
+        view.onRightMouseDown = { [weak self, weak interactiveScene] point in
+            guard let self, let interactiveScene, interactiveScene.isPenguinHit(at: point) else { return }
+            if let menu = self.contextMenuProvider?() {
+                menu.popUp(positioning: nil, at: point, in: view)
+            }
+        }
     }
 
     private func configureScene(_ scene: InteractiveScene, size: CGSize) {

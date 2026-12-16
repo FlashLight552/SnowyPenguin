@@ -289,9 +289,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Active window / fullscreen
 
     private func handleActiveWindow(_ snapshot: ActiveWindowSnapshot?) {
-        lastActiveSnapshot = snapshot
-        coordinator?.handleActiveWindow(snapshot)
-        evaluateFullscreen(for: snapshot)
+        // Finder desktop (no normal Finder document window) must never act as an active window:
+        // otherwise its full-screen frame would hole out the snow emitter and hide all snowfall.
+        var normalized = snapshot
+        if let snapshot, snapshot.bundleIdentifier == "com.apple.finder",
+           !ActiveWindowTracker.finderHasNormalWindows() {
+            normalized = nil
+        }
+        lastActiveSnapshot = normalized
+        coordinator?.handleActiveWindow(normalized)
+        evaluateFullscreen(for: normalized)
         visibleWindowTracker?.refresh()
     }
 

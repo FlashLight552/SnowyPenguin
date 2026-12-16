@@ -298,7 +298,8 @@ final class ActiveWindowTracker {
         // Finder's desktop has no normal window: treat it as "no focused window" so snow keeps
         // falling across the whole screen (empty active mask) and fullscreen pause is not armed.
         if currentBundleIdentifier == "com.apple.finder",
-           !Self.finderHasNormalFocusedWindow(appElement: appElement, focusedWindow: window) {
+           (!Self.finderHasNormalFocusedWindow(appElement: appElement, focusedWindow: window) ||
+            !Self.finderHasNormalWindows()) {
             activeRef = nil
             isMinimized = false
             pinnedRegistry.noteActiveWindow(nil)
@@ -403,6 +404,39 @@ final class ActiveWindowTracker {
 
     /// Finds a normal Finder document window. The desktop window (subrole AXDesktop or a
     /// screen-covering window without a standard-window subrole) does not count.
+    /// Whether Finder currently owns at least one real normal on-screen window (layer 0,
+    /// reasonably sized). The desktop backdrop/icons are not normal windows.
+    static func finderHasNormalWindows() -> Bool {
+        guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else {
+            return false
+        }
+        return ownerHasNormalWindow(pid: finder.processIdentifier)
+    }
+
+    static func ownerHasNormalWindow(pid: pid_t) -> Bool {
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return false }
+        for info in infoList {
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  ownerPID == pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            guard layer == 0 else { continue }
+            if let onScreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue, !onScreen {
+                continue
+            }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            guard alpha > 0.05 else { continue }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let width = (bounds["Width"] as? NSNumber)?.doubleValue,
+                  let height = (bounds["Height"] as? NSNumber)?.doubleValue else { continue }
+            guard width > 40, height > 60 else { continue }
+            return true
+        }
+        return false
+    }
+
     private static func finderHasNormalFocusedWindow(appElement: AXUIElement, focusedWindow: AXUIElement) -> Bool {
         let standardSubrole = kAXStandardWindowSubrole as String
         let focusedSubrole = (AXGeometry.copyAttribute(focusedWindow, kAXSubroleAttribute) as? String) ?? ""

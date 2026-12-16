@@ -6,7 +6,8 @@ import SnowyPenguinCore
 
 private final class DragRefreshGate {
     private var lastPassed: CFTimeInterval = 0
-    private let interval: CFTimeInterval = 1.0 / 30.0
+    // ~60 Hz while dragging for smooth window/cap motion.
+    private let interval: CFTimeInterval = 1.0 / 60.0
 
     func shouldPass() -> Bool {
         let now = CACurrentMediaTime()

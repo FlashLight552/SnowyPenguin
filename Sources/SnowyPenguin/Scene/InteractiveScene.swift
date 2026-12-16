@@ -53,6 +53,10 @@ private final class SnowStructureRuntime {
     var basePosition: CGPoint = .zero
     var tierCenters: [CGPoint] = []
     var maxRadius: CGFloat = 10
+    /// Active lifetime in seconds (only counts while the scene is running).
+    var age: TimeInterval = 0
+    /// Creation order used to evict the oldest snowman when the limit is exceeded.
+    var serial: UInt64 = 0
 
     init(id: UUID, isSnowman: Bool, surface: SnowSurfaceID, anchorX: CGFloat, model: PlacedSnowStack, stackNode: SnowStackNode?, snowmanNode: SnowmanNode?) {
         self.id = id
@@ -193,6 +197,8 @@ final class InteractiveScene: SKScene {
     private var assemblyTimeLeft: TimeInterval = 0
     private var snowmanInteractionTimeLeft: TimeInterval = 0
     private var destructionTimeLeft: TimeInterval = 0
+    private var nextStructureSerial: UInt64 = 0
+    private var windowMotionTimeLeft: TimeInterval = 0
 
     private let projectileGravity: CGFloat = 900
     private let fallGravity: CGFloat = 1000
@@ -270,6 +276,7 @@ final class InteractiveScene: SKScene {
         assemblyTimeLeft = 0
         snowmanInteractionTimeLeft = 0
         destructionTimeLeft = 0
+        windowMotionTimeLeft = 0
         lastUpdateTime = nil
         notifyReasonsIfChanged()
     }
@@ -283,6 +290,9 @@ final class InteractiveScene: SKScene {
         }
         if newSettings.focusBehavior == .bare {
             clearActiveWindowCaps()
+        }
+        if old.snowmanLimit != newSettings.snowmanLimit {
+            enforceSnowmanLimit()
         }
     }
 
@@ -371,6 +381,7 @@ final class InteractiveScene: SKScene {
         refreshAllStructures()
         structuresDidMutate()
         rebuildInteractiveBounds()
+        notifyReasonsIfChanged()
     }
 
     private func localVisibleSegments(for layout: SurfaceLayout) -> [ClosedRange<CGFloat>]? {
@@ -389,6 +400,8 @@ final class InteractiveScene: SKScene {
         let width = max(1, layout.width)
         let heightmap = SnowCapHeightmap(width: width)
         let capNode = SnowCapNode()
+        // Dock snow rests on the Dock's top ledge without draping over the Dock bar.
+        capNode.drape = !id.isDock
         let localX = layout.baseX - screen.frame.minX
         let localY = layout.topY - screen.frame.minY
         let runtime = SurfaceRuntime(
@@ -446,11 +459,11 @@ final class InteractiveScene: SKScene {
         // Window dragging: shed snow proportionally to movement distance/speed and emit light
         // falling particles along the surface. Structures and penguin move immediately.
         if case .window = runtime.id, movedDistance > 0.35 {
-            let estimatedSpeed = movedDistance * 30
+            let estimatedSpeed = movedDistance * 60
             let removed = runtime.heightmap.shed(windowDistance: movedDistance, speed: estimatedSpeed)
             if removed > 0.001 {
                 heightmapChanged = true
-                let particleCount = min(5, max(1, Int(movedDistance / 10)))
+                let particleCount = min(4, max(1, Int(movedDistance / 12)))
                 spawnWindowEdgeShedParticles(runtime: runtime, count: particleCount)
             }
             if let penguin, penguin.ledge?.surface == runtime.id, !penguin.isBodyFalling {
@@ -459,6 +472,8 @@ final class InteractiveScene: SKScene {
                 penguin.position.y += deltaY
                 penguin.node.position = penguin.position
             }
+            // Keep rendering at interaction FPS while the window glides so motion stays smooth.
+            windowMotionTimeLeft = max(windowMotionTimeLeft, 0.3)
         }
 
         if removedByTruncate > 0.001 {
@@ -484,9 +499,52 @@ final class InteractiveScene: SKScene {
 
     private func removeSurfaceInternal(_ id: SnowSurfaceID) {
         if let runtime = surfaces.removeValue(forKey: id) {
-            runtime.capNode.removeFromParent()
+            if runtime.heightmap.peakHeight > 0.3 {
+                collapseSurfaceSnow(runtime)
+            } else {
+                runtime.capNode.removeFromParent()
+            }
         }
         removeStructuresInternal(on: id)
+    }
+
+    /// When a window minimizes/disappears, its snow cap crumbles: the cap slides down and fades
+    /// while a curtain of snow particles falls below the old top edge instead of freezing in place.
+    private func collapseSurfaceSnow(_ runtime: SurfaceRuntime) {
+        let capNode = runtime.capNode
+        capNode.removeAllActions()
+        let peak = CGFloat(runtime.heightmap.peakHeight)
+        let fallDistance = min(120, max(20, peak * 1.4 + 14))
+        let duration: TimeInterval = 0.45
+        let move = SKAction.moveBy(x: 0, y: -fallDistance, duration: duration)
+        move.timingMode = .easeIn
+        let fade = SKAction.fadeOut(withDuration: duration)
+        capNode.run(SKAction.sequence([SKAction.group([move, fade]), SKAction.removeFromParent()]), withKey: "surfaceCollapse")
+
+        let sampleCount = max(6, min(140, Int(runtime.width / 10)))
+        for index in 0..<sampleCount {
+            let localX = (CGFloat(index) + 0.5) / CGFloat(sampleCount) * runtime.width
+            let height = CGFloat(runtime.heightmap.height(atX: localX))
+            guard height > 0.2 else { continue }
+            let count = min(3, max(1, Int(height / 9)))
+            for _ in 0..<count {
+                let point = CGPoint(
+                    x: runtime.localX + localX + CGFloat.random(in: -4...4),
+                    y: min(topClipLocalY - 1, runtime.localY + CGFloat.random(in: 0...height))
+                )
+                let velocity = CGVector(
+                    dx: CGFloat.random(in: -26...26),
+                    dy: -CGFloat.random(in: 8...70)
+                )
+                spawnSmallSnowParticle(
+                    at: point,
+                    velocity: velocity,
+                    radius: CGFloat.random(in: 1.2...2.9),
+                    lifetime: TimeInterval.random(in: 0.55...1.05),
+                    gravity: -640
+                )
+            }
+        }
     }
 
     private func clearActiveWindowCaps() {
@@ -529,8 +587,40 @@ final class InteractiveScene: SKScene {
                 snowmanNode: nil
             )
         }
+        runtime.age = 0
+        runtime.serial = nextStructureSerial
+        nextStructureSerial += 1
         structures[model.id] = runtime
         refreshStructure(runtime)
+        if runtime.isSnowman {
+            enforceSnowmanLimit()
+        }
+    }
+
+    private func enforceSnowmanLimit() {
+        let limit = settings.snowmanLimitCount
+        let snowmen = structures.values
+            .filter(\.isSnowman)
+            .sorted { $0.serial < $1.serial }
+        let excess = snowmen.count - limit
+        guard excess > 0 else { return }
+        for structure in snowmen.prefix(excess) {
+            destroyStructure(structure.id, burstCount: 14)
+        }
+    }
+
+    private func updateSnowmanAging(deltaTime dt: TimeInterval) {
+        let lifetime = settings.snowmanLifetimeSeconds
+        var expired: [UUID] = []
+        for structure in structures.values where structure.isSnowman {
+            structure.age += dt
+            if lifetime > 0, structure.age >= lifetime {
+                expired.append(structure.id)
+            }
+        }
+        for id in expired {
+            destroyStructure(id, burstCount: 14)
+        }
     }
 
     private func refreshStructure(_ structure: SnowStructureRuntime) {
@@ -619,6 +709,7 @@ final class InteractiveScene: SKScene {
             updateProjectiles(deltaTime: dt)
             updateFx(deltaTime: dt)
             decrementTimers(deltaTime: dt)
+            updateSnowmanAging(deltaTime: dt)
             updatePenguin(deltaTime: dt)
         }
 
@@ -694,6 +785,7 @@ final class InteractiveScene: SKScene {
         assemblyTimeLeft = max(0, assemblyTimeLeft - dt)
         snowmanInteractionTimeLeft = max(0, snowmanInteractionTimeLeft - dt)
         destructionTimeLeft = max(0, destructionTimeLeft - dt)
+        windowMotionTimeLeft = max(0, windowMotionTimeLeft - dt)
     }
 
     // MARK: - Reasons / FPS
@@ -705,6 +797,7 @@ final class InteractiveScene: SKScene {
         if assemblyTimeLeft > 0 { reasons.insert(.snowmanAssembly) }
         if snowmanInteractionTimeLeft > 0 { reasons.insert(.snowmanInteraction) }
         if destructionTimeLeft > 0 { reasons.insert(.snowmanDestruction) }
+        if windowMotionTimeLeft > 0 { reasons.insert(.windowMotion) }
         if let penguin, penguin.fsm.wantsHighFPS { reasons.insert(.penguinInteraction) }
         return reasons
     }
@@ -1050,8 +1143,12 @@ final class InteractiveScene: SKScene {
                     stack.stackNode = nil
                     stack.snowmanNode = snowmanNode
                     stack.isSnowman = true
+                    stack.age = 0
+                    stack.serial = nextStructureSerial
+                    nextStructureSerial += 1
                     refreshStructure(stack)
                     finishSnowmanAssembly(stack)
+                    enforceSnowmanLimit()
                 } else {
                     stack.stackNode?.update(radii: model.radii)
                     refreshStructure(stack)
@@ -1122,6 +1219,7 @@ final class InteractiveScene: SKScene {
         let targetY = clamp(point.y + pending.grabOffset.dy, 0, topClipLocalY)
         penguin.position = CGPoint(x: targetX, y: targetY)
         penguin.node.position = penguin.position
+        penguin.node.setFacing(penguin.facing)
         syncPenguinAnimation(penguin)
         rebuildInteractiveBounds()
         notifyReasonsIfChanged()
@@ -1147,6 +1245,7 @@ final class InteractiveScene: SKScene {
                 penguin.node.playPetBounce()
             }
         }
+        syncPenguinNode(penguin)
         rebuildInteractiveBounds()
         notifyReasonsIfChanged()
     }
@@ -1315,15 +1414,19 @@ final class InteractiveScene: SKScene {
         }
     }
 
-    private func destroyStructure(_ id: UUID) {
+    private func destroyStructure(_ id: UUID, burstCount: Int? = nil) {
         guard let structure = structures.removeValue(forKey: id) else { return }
         structure.stackNode?.removeFromParent()
         structure.snowmanNode?.removeFromParent()
         if heldBall?.snappedStackID == id {
             heldBall?.snappedStackID = nil
         }
-        spawnSnowBurst(at: structure.basePosition, radius: structure.maxRadius, count: structure.isSnowman ? 30 : 16)
-        destructionTimeLeft = max(destructionTimeLeft, 0.7)
+        spawnSnowBurst(
+            at: structure.basePosition,
+            radius: structure.maxRadius,
+            count: burstCount ?? (structure.isSnowman ? 30 : 16)
+        )
+        destructionTimeLeft = max(destructionTimeLeft, burstCount == nil ? 0.7 : 0.35)
         structuresDidMutate()
     }
 
@@ -2465,7 +2568,9 @@ final class InteractiveScene: SKScene {
             }
         }
         synchronizePenguinState(penguin)
-        syncPenguinNode(penguin)
+        // Animation syncing is deferred to updatePenguin's movement phase. Syncing here would
+        // briefly switch patrolling to idle before movement sets `isWalking`, restarting the walk
+        // cycle every frame and making the penguin glide instead of animate.
     }
 
     // MARK: - Context menu commands
@@ -2544,6 +2649,7 @@ final class InteractiveScene: SKScene {
         default:
             break
         }
+        syncPenguinNode(penguin)
         rebuildInteractiveBounds()
         notifyReasonsIfChanged()
     }

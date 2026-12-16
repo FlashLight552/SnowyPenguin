@@ -14,6 +14,8 @@ public struct InteractionReasons: OptionSet, Hashable {
     public static let snowmanInteraction = InteractionReasons(rawValue: 1 << 3)
     public static let snowmanDestruction = InteractionReasons(rawValue: 1 << 4)
     public static let penguinInteraction = InteractionReasons(rawValue: 1 << 5)
+    /// A window carrying snow is moving/dragging; keep animation and cap redraws smooth.
+    public static let windowMotion = InteractionReasons(rawValue: 1 << 6)
 }
 
 public enum FrameRatePolicy {

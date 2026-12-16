@@ -5,6 +5,8 @@ import SnowyPenguinCore
 /// One snow cap renderer per surface: a single SKShapeNode rebuilt from the 1D heightmap.
 final class SnowCapNode: SKNode {
     private let shape = SKShapeNode()
+    /// Dock caps disable the downward sand-drape so snow rests above the Dock top edge.
+    var drape = true
 
     override init() {
         super.init()
@@ -26,7 +28,7 @@ final class SnowCapNode: SKNode {
     }
 
     func update(heightmap: SnowCapHeightmap) {
-        shape.path = heightmap.makePath(baseY: 0)
+        shape.path = heightmap.makePath(baseY: 0, includeDrape: drape)
         shape.isHidden = heightmap.isEmpty
     }
 }

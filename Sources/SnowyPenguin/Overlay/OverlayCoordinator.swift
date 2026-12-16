@@ -368,6 +368,10 @@ final class OverlayCoordinator {
         for screen in screens {
             let hole = holes[screen.id]
             snowControllers[screen.id]?.setHole(localRect: hole)
+            let dockLocal = dockGeometries[screen.id].flatMap {
+                ScreenGeometry.localIntersection(of: $0.dockRect, with: screen)
+            }
+            snowControllers[screen.id]?.setDockExclusion(localRect: dockLocal)
             stages[screen.id]?.scene.setActiveWindowHole(hole)
         }
 
@@ -393,15 +397,27 @@ final class OverlayCoordinator {
 
         // Persistent Dock surface for every connected display (auto-hidden Dock reports no geometry).
         for screen in screens {
-            guard let dock = dockGeometries[screen.id] ?? lastDockGeometries[screen.id] else { continue }
-            add(SurfaceLayout(
-                id: .dock(screenID: screen.id),
-                screenID: screen.id,
-                baseX: dock.snowRange.lowerBound,
-                topY: dock.ledgeY,
-                width: dock.snowWidth,
-                isLive: true
-            ))
+            if let dock = dockGeometries[screen.id] {
+                add(SurfaceLayout(
+                    id: .dock(screenID: screen.id),
+                    screenID: screen.id,
+                    baseX: dock.snowRange.lowerBound,
+                    topY: dock.ledgeY,
+                    width: dock.snowWidth,
+                    isLive: true
+                ))
+            } else if structureSurfaces.contains(.dock(screenID: screen.id)),
+                      let lastDock = lastDockGeometries[screen.id] {
+                // Frozen Dock structures survive briefly while an auto-hidden Dock is away.
+                add(SurfaceLayout(
+                    id: .dock(screenID: screen.id),
+                    screenID: screen.id,
+                    baseX: lastDock.snowRange.lowerBound,
+                    topY: lastDock.ledgeY,
+                    width: lastDock.snowWidth,
+                    isLive: false
+                ))
+            }
         }
 
         // Visible background windows: live snow caps only on their uncovered top-edge segments.

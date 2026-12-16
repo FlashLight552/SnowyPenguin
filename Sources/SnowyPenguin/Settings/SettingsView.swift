@@ -18,6 +18,7 @@ struct SettingsView: View {
                 }
 
                 snowControls
+                snowmanControls
                 patternPicker
                 focusBehaviorPicker
                 penguinControls
@@ -115,6 +116,25 @@ struct SettingsView: View {
                 value: $store.settings.snowSize,
                 range: SnowSettings.snowSizeRange,
                 display: "\(Int((store.settings.snowSize * 100).rounded()))%"
+            )
+        }
+    }
+
+    private var snowmanControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sliderRow(
+                title: "Ліміт сніговиків",
+                value: $store.settings.snowmanLimit,
+                range: SnowSettings.snowmanLimitRange,
+                display: "\(store.settings.snowmanLimitCount)"
+            )
+            sliderRow(
+                title: "Час життя сніговиків",
+                value: $store.settings.snowmanLifetime,
+                range: SnowSettings.snowmanLifetimeRange,
+                display: store.settings.snowmanLifetimeSeconds <= 0
+                    ? "без обмежень"
+                    : "\(Int(store.settings.snowmanLifetime.rounded())) с"
             )
         }
     }

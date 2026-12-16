@@ -269,12 +269,14 @@ public struct SnowCapHeightmap: Equatable {
     /// rounded lobe slips a few points over each top corner and droops softly downward (`outset`
     /// and `drop` adapt to the snow amount near that edge). `edgeWeight` already thins the height
     /// field toward the ends, so these corner lobes stay small and blend into the snow cap.
-    public func makePath(baseY: CGFloat = 0) -> CGPath {
+    /// Pass `includeDrape: false` for the Dock so the cap stays strictly above the Dock's top
+    /// edge and never paints over the Dock bar itself.
+    public func makePath(baseY: CGFloat = 0, includeDrape: Bool = true) -> CGPath {
         let path = CGMutablePath()
         let widthPoints = width
         guard widthPoints > 0, !heights.isEmpty else { return path }
 
-        let hasSnow = peakHeight > 0.05
+        let hasSnow = includeDrape && peakHeight > 0.05
         let firstHeight = heights.first ?? 0
         let lastHeight = heights.last ?? 0
         let innerEdge: Float = heights.count > 1 ? min(heights[1], heights[heights.count - 2]) * 0.72 : 0

@@ -164,6 +164,18 @@ final class SnowCapHeightmapTests: XCTestCase {
         XCTAssertLessThan(fast.peakHeight, slow.peakHeight)
     }
 
+    func testNoDrapeDockPathStaysAboveBaseLine() {
+        var map = SnowCapHeightmap(width: 200, cellWidth: 8)
+        map.accumulate(deltaTime: 3, rate: 12)
+        let path = map.makePath(baseY: 80, includeDrape: false)
+        let bounds = path.boundingBoxOfPath
+        XCTAssertGreaterThanOrEqual(bounds.minY, 80 - 0.001)
+        XCTAssertLessThanOrEqual(bounds.minX, 0.001)
+        XCTAssertGreaterThanOrEqual(bounds.maxX, 200 - 0.001)
+        XCTAssertLessThanOrEqual(bounds.maxX, 200.001)
+        XCTAssertEqual(bounds.maxY, 80 + CGFloat(map.peakHeight), accuracy: 0.05)
+    }
+
     func testCompressDipsCenterAndPushesRidgesToSides() {
         var map = SnowCapHeightmap(width: 240, cellWidth: 8, maxHeight: 48)
         map.accumulate(deltaTime: 2, rate: 10)

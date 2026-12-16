@@ -39,16 +39,24 @@ public struct SnowSettings: Equatable, Codable {
     public var snowflakePatterns: Set<SnowflakePattern>
     /// Automatically check GitHub Releases and install a newer version when one is available.
     public var autoUpdateEnabled: Bool
+    /// Maximum number of completed snowmen kept at the same time (oldest ones disappear first).
+    public var snowmanLimit: Double
+    /// Snowman lifetime in seconds; 0 means snowmen never melt on their own.
+    public var snowmanLifetime: Double
 
     public static let snowIntensityRange: ClosedRange<Double> = 0.0...1.0
     public static let capSpeedRange: ClosedRange<Double> = 0.0...2.0
     public static let penguinSizeRange: ClosedRange<Double> = 32.0...96.0
     public static let snowSizeRange: ClosedRange<Double> = 0.5...2.0
+    public static let snowmanLimitRange: ClosedRange<Double> = 1.0...30.0
+    public static let snowmanLifetimeRange: ClosedRange<Double> = 0.0...300.0
 
     public static let defaultSnowIntensity = 0.55
     public static let defaultCapSpeed = 0.5
     public static let defaultPenguinSize = 56.0
     public static let defaultSnowSize = 1.0
+    public static let defaultSnowmanLimit = 8.0
+    public static let defaultSnowmanLifetime = 0.0
 
     private enum CodingKeys: String, CodingKey {
         case snowIntensity
@@ -59,6 +67,8 @@ public struct SnowSettings: Equatable, Codable {
         case snowSize
         case snowflakePatterns
         case autoUpdateEnabled
+        case snowmanLimit
+        case snowmanLifetime
     }
 
     public init(
@@ -69,7 +79,9 @@ public struct SnowSettings: Equatable, Codable {
         batterySaverEnabled: Bool = true,
         snowSize: Double = SnowSettings.defaultSnowSize,
         snowflakePatterns: Set<SnowflakePattern> = SnowflakePattern.all,
-        autoUpdateEnabled: Bool = true
+        autoUpdateEnabled: Bool = true,
+        snowmanLimit: Double = SnowSettings.defaultSnowmanLimit,
+        snowmanLifetime: Double = SnowSettings.defaultSnowmanLifetime
     ) {
         self.snowIntensity = snowIntensity
         self.capSpeed = capSpeed
@@ -79,6 +91,8 @@ public struct SnowSettings: Equatable, Codable {
         self.snowSize = snowSize
         self.snowflakePatterns = snowflakePatterns
         self.autoUpdateEnabled = autoUpdateEnabled
+        self.snowmanLimit = snowmanLimit
+        self.snowmanLifetime = snowmanLifetime
         clamp()
     }
 
@@ -94,6 +108,8 @@ public struct SnowSettings: Equatable, Codable {
         self.snowSize = try container.decodeIfPresent(Double.self, forKey: .snowSize) ?? Self.defaultSnowSize
         self.snowflakePatterns = try container.decodeIfPresent(Set<SnowflakePattern>.self, forKey: .snowflakePatterns) ?? SnowflakePattern.all
         self.autoUpdateEnabled = try container.decodeIfPresent(Bool.self, forKey: .autoUpdateEnabled) ?? true
+        self.snowmanLimit = try container.decodeIfPresent(Double.self, forKey: .snowmanLimit) ?? Self.defaultSnowmanLimit
+        self.snowmanLifetime = try container.decodeIfPresent(Double.self, forKey: .snowmanLifetime) ?? Self.defaultSnowmanLifetime
         clamp()
     }
 
@@ -102,9 +118,21 @@ public struct SnowSettings: Equatable, Codable {
         capSpeed = min(max(capSpeed, Self.capSpeedRange.lowerBound), Self.capSpeedRange.upperBound)
         penguinSize = min(max(penguinSize, Self.penguinSizeRange.lowerBound), Self.penguinSizeRange.upperBound)
         snowSize = min(max(snowSize, Self.snowSizeRange.lowerBound), Self.snowSizeRange.upperBound)
+        snowmanLimit = min(max(snowmanLimit, Self.snowmanLimitRange.lowerBound), Self.snowmanLimitRange.upperBound).rounded()
+        snowmanLifetime = min(max(snowmanLifetime, Self.snowmanLifetimeRange.lowerBound), Self.snowmanLifetimeRange.upperBound).rounded()
         if snowflakePatterns.isEmpty {
             snowflakePatterns = SnowflakePattern.all
         }
+    }
+
+    /// Integer limit used by the scene.
+    public var snowmanLimitCount: Int {
+        max(1, Int(snowmanLimit.rounded()))
+    }
+
+    /// Lifetime in seconds; 0 means unlimited.
+    public var snowmanLifetimeSeconds: TimeInterval {
+        snowmanLifetime >= 0.5 ? snowmanLifetime : 0
     }
 
     public func clamped() -> SnowSettings {

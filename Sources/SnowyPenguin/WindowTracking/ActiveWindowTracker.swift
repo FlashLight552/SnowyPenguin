@@ -7,7 +7,8 @@ import SnowyPenguinCore
 
 private final class ActiveDragGate {
     private var lastPassed: CFTimeInterval = 0
-    private let interval: CFTimeInterval = 1.0 / 30.0
+    // ~60 Hz while dragging so the snow cap and structures glide with the window.
+    private let interval: CFTimeInterval = 1.0 / 60.0
 
     func shouldPass() -> Bool {
         let now = CACurrentMediaTime()
@@ -149,7 +150,39 @@ final class ActiveWindowTracker {
         guard started, let ref = activeRef, observer != nil else { return }
         guard !AXGeometry.isMinimized(ref.windowElement) else { return }
         isMinimized = false
-        publishFrame(for: ref)
+        // Prefer the window server's live frame (the token value is its CGWindowNumber); AX
+        // geometry can lag a mouse drag and produce visible stepping.
+        if let cgFrame = Self.cgFrame(forToken: ref.token) {
+            emit(ActiveWindowSnapshot(token: ref.token, frame: cgFrame, bundleIdentifier: currentBundleIdentifier))
+        } else {
+            publishFrame(for: ref)
+        }
+    }
+
+    private static func cgFrame(forToken token: WindowToken) -> CGRect? {
+        // Synthetic fallback tokens use the high bit and have no CGWindowNumber.
+        guard token.value < (UInt64(1) << 62) else { return nil }
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return nil }
+        let primaryHeight = ScreenProvider.primaryScreenHeight
+        for info in infoList {
+            guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value,
+                  number == token.value else { continue }
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  ownerPID == token.pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            guard layer == 0 else { continue }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = (bounds["X"] as? NSNumber)?.doubleValue,
+                  let y = (bounds["Y"] as? NSNumber)?.doubleValue,
+                  let width = (bounds["Width"] as? NSNumber)?.doubleValue,
+                  let height = (bounds["Height"] as? NSNumber)?.doubleValue else { continue }
+            let cgRect = CGRect(x: x, y: y, width: width, height: height)
+            return ScreenGeometry.appKitRect(fromAX: cgRect, primaryScreenHeight: primaryHeight)
+        }
+        return nil
     }
 
     /// Called after the Accessibility permission is granted or revoked.

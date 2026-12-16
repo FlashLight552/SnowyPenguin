@@ -9,6 +9,7 @@ final class FrameRatePolicyTests: XCTestCase {
         XCTAssertEqual(FrameRatePolicy.framesPerSecond(profile: .normal, reasons: [.snowmanAssembly]), 60)
         XCTAssertEqual(FrameRatePolicy.framesPerSecond(profile: .normal, reasons: [.penguinInteraction]), 60)
         XCTAssertEqual(FrameRatePolicy.framesPerSecond(profile: .normal, reasons: [.rollingSnowball, .penguinInteraction]), 60)
+        XCTAssertEqual(FrameRatePolicy.framesPerSecond(profile: .normal, reasons: [.windowMotion]), 60)
         XCTAssertTrue(FrameRatePolicy.shouldRender(profile: .normal))
     }
 

@@ -18,6 +18,9 @@ final class SnowOverlayController {
     private let emitter: SnowEmitterController
 
     private var holeLocalRect: CGRect?
+    /// Screen-local Dock rect excluded from falling snow so flakes lie/collect on its top edge
+    /// instead of covering the Dock bar.
+    private var dockLocalRect: CGRect?
     private var paused = true
     private var isVisible = false
 
@@ -101,16 +104,66 @@ final class SnowOverlayController {
         updateMask()
     }
 
+    /// Excludes the Dock bar from the falling-snow emitter mask.
+    func setDockExclusion(localRect: CGRect?) {
+        let bounds = CGRect(origin: .zero, size: contentSize)
+        if let localRect {
+            let clipped = localRect.intersection(bounds)
+            dockLocalRect = (!clipped.isNull && clipped.width > 0.5 && clipped.height > 0.5) ? clipped : nil
+        } else {
+            dockLocalRect = nil
+        }
+        updateMask()
+    }
+
+    private func subtract(_ cut: CGRect, from rect: CGRect) -> [CGRect] {
+        let intersection = rect.intersection(cut)
+        guard !intersection.isNull, intersection.width > 0.5, intersection.height > 0.5 else {
+            return [rect]
+        }
+        var pieces: [CGRect] = []
+        if intersection.minY > rect.minY + 0.01 {
+            pieces.append(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: intersection.minY - rect.minY))
+        }
+        if intersection.maxY < rect.maxY - 0.01 {
+            pieces.append(CGRect(x: rect.minX, y: intersection.maxY, width: rect.width, height: rect.maxY - intersection.maxY))
+        }
+        if intersection.minX > rect.minX + 0.01 {
+            pieces.append(CGRect(x: rect.minX, y: intersection.minY, width: intersection.minX - rect.minX, height: intersection.height))
+        }
+        if intersection.maxX < rect.maxX - 0.01 {
+            pieces.append(CGRect(x: intersection.maxX, y: intersection.minY, width: rect.maxX - intersection.maxX, height: intersection.height))
+        }
+        return pieces
+    }
+
     private func updateMask() {
         let bounds = CGRect(origin: .zero, size: snowContentRect.size)
         let path = CGMutablePath()
         path.addRect(bounds)
-        if let hole = holeLocalRect {
-            let localHole = hole.offsetBy(dx: -snowContentRect.minX, dy: -snowContentRect.minY)
-            let clipped = localHole.intersection(bounds)
-            if !clipped.isNull, clipped.width > 0.5, clipped.height > 0.5 {
-                path.addRect(clipped)
+
+        let offset = CGPoint(x: -snowContentRect.minX, y: -snowContentRect.minY)
+        var dockRect: CGRect?
+        if let dockLocalRect {
+            let local = dockLocalRect.offsetBy(dx: offset.x, dy: offset.y).intersection(bounds)
+            if !local.isNull, local.width > 0.5, local.height > 0.5 {
+                dockRect = local
             }
+        }
+        if let hole = holeLocalRect {
+            var localHole = hole.offsetBy(dx: offset.x, dy: offset.y).intersection(bounds)
+            if !localHole.isNull, localHole.width > 0.5, localHole.height > 0.5 {
+                if let dockRect {
+                    for piece in subtract(dockRect, from: localHole) where piece.width > 0.01 && piece.height > 0.01 {
+                        path.addRect(piece)
+                    }
+                } else {
+                    path.addRect(localHole)
+                }
+            }
+        }
+        if let dockRect {
+            path.addRect(dockRect)
         }
         maskLayer.frame = bounds
         maskLayer.path = path

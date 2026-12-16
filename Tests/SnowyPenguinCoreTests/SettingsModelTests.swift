@@ -9,6 +9,31 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertEqual(settings.snowflakePatterns.count, SnowflakePattern.allCases.count)
         XCTAssertEqual(SnowflakePattern.allCases.count, 5)
         XCTAssertTrue(settings.autoUpdateEnabled)
+        XCTAssertEqual(settings.snowmanLimit, SnowSettings.defaultSnowmanLimit, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLimitCount, 8)
+        XCTAssertEqual(settings.snowmanLifetime, 0, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLifetimeSeconds, 0, accuracy: 0.0001)
+    }
+
+    func testSnowmanLimitsClampAndRound() {
+        var settings = SnowSettings(snowmanLimit: -5, snowmanLifetime: 999)
+        XCTAssertEqual(settings.snowmanLimit, SnowSettings.snowmanLimitRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLimitCount, 1)
+        XCTAssertEqual(settings.snowmanLifetime, SnowSettings.snowmanLifetimeRange.upperBound, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLifetimeSeconds, 300, accuracy: 0.0001)
+
+        settings.snowmanLimit = 7.6
+        settings.snowmanLifetime = 42.4
+        settings.clamp()
+        XCTAssertEqual(settings.snowmanLimit, 8, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLimitCount, 8)
+        XCTAssertEqual(settings.snowmanLifetime, 42, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLifetimeSeconds, 42, accuracy: 0.0001)
+
+        settings.snowmanLifetime = -3
+        settings.clamp()
+        XCTAssertEqual(settings.snowmanLifetime, 0, accuracy: 0.0001)
+        XCTAssertEqual(settings.snowmanLifetimeSeconds, 0, accuracy: 0.0001)
     }
 
     func testClampKeepsSnowSizeInRange() {
@@ -45,7 +70,9 @@ final class SettingsModelTests: XCTestCase {
             batterySaverEnabled: false,
             snowSize: 1.6,
             snowflakePatterns: [.round, .hex, .sparkle],
-            autoUpdateEnabled: false
+            autoUpdateEnabled: false,
+            snowmanLimit: 12,
+            snowmanLifetime: 90
         )
         let data = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(SnowSettings.self, from: data)
@@ -69,5 +96,7 @@ final class SettingsModelTests: XCTestCase {
         XCTAssertEqual(decoded.snowSize, SnowSettings.defaultSnowSize, accuracy: 0.0001)
         XCTAssertEqual(decoded.snowflakePatterns, SnowflakePattern.all)
         XCTAssertTrue(decoded.autoUpdateEnabled)
+        XCTAssertEqual(decoded.snowmanLimit, SnowSettings.defaultSnowmanLimit, accuracy: 0.0001)
+        XCTAssertEqual(decoded.snowmanLifetime, 0, accuracy: 0.0001)
     }
 }

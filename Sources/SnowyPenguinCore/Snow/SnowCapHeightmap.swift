@@ -14,7 +14,11 @@ public struct SnowCapHeightmap: Equatable {
     public private(set) var heights: [Float]
     public var maxHeight: Float
 
-    public init(width: CGFloat, cellWidth: CGFloat = 8, maxHeight: Float = 48) {
+    /// Lower, flatter snow caps than the earlier 48 pt maximum; the accumulation sliders still
+    /// scale how quickly this ceiling is reached.
+    public static let defaultMaxHeight: Float = 36
+
+    public init(width: CGFloat, cellWidth: CGFloat = 8, maxHeight: Float = SnowCapHeightmap.defaultMaxHeight) {
         self.width = max(1, width)
         self.cellWidth = max(2, cellWidth)
         self.maxHeight = maxHeight
@@ -22,7 +26,7 @@ public struct SnowCapHeightmap: Equatable {
         self.heights = [Float](repeating: 0, count: count)
     }
 
-    public init(width: CGFloat, heights: [Float], cellWidth: CGFloat = 8, maxHeight: Float = 48) {
+    public init(width: CGFloat, heights: [Float], cellWidth: CGFloat = 8, maxHeight: Float = SnowCapHeightmap.defaultMaxHeight) {
         self.width = max(1, width)
         self.cellWidth = max(2, cellWidth)
         self.maxHeight = maxHeight
@@ -264,73 +268,44 @@ public struct SnowCapHeightmap: Equatable {
 
     /// Builds the filled cap silhouette with the hard surface along `y = baseY`.
     ///
-    /// The top profile is a smooth quadratic curve through the sampled heights. Instead of ending
-    /// in a vertical cut at the window ends, the snow behaves like sand at a table edge: a thin,
-    /// rounded lobe slips a few points over each top corner and droops softly downward (`outset`
-    /// and `drop` adapt to the snow amount near that edge). `edgeWeight` already thins the height
-    /// field toward the ends, so these corner lobes stay small and blend into the snow cap.
-    /// Pass `includeDrape: false` for the Dock so the cap stays strictly above the Dock's top
-    /// edge and never paints over the Dock bar itself.
+    /// The top profile is a smooth quadratic curve through the sampled heights. The silhouette
+    /// is inset slightly from both horizontal ends so snow never protrudes past the surface
+    /// edges; `includeDrape` is kept for API compatibility (caps are always fully contained).
     public func makePath(baseY: CGFloat = 0, includeDrape: Bool = true) -> CGPath {
+        _ = includeDrape
         let path = CGMutablePath()
         let widthPoints = width
         guard widthPoints > 0, !heights.isEmpty else { return path }
 
-        let hasSnow = includeDrape && peakHeight > 0.05
-        let firstHeight = heights.first ?? 0
-        let lastHeight = heights.last ?? 0
-        let innerEdge: Float = heights.count > 1 ? min(heights[1], heights[heights.count - 2]) * 0.72 : 0
-        let nearEdge = CGFloat(max(firstHeight, max(lastHeight, innerEdge)))
+        let hasSnow = peakHeight > 0.05
+        // Slightly narrower than the surface on both sides, never overflowing the edges.
+        let sideInset: CGFloat = hasSnow ? min(8, widthPoints * 0.06) : 0
+        let leftX = sideInset
+        let rightX = max(leftX + 0.5, widthPoints - sideInset)
+        let drawWidth = rightX - leftX
 
-        // Sand-like drape at the top corners: a small rounded overflow instead of a hard cut.
-        let outset: CGFloat = hasSnow ? min(12, 3.5 + nearEdge * 0.38) : 0
-        let drop: CGFloat = hasSnow ? min(12, 2.0 + nearEdge * 0.48) : 0
+        let leftHeight = height(atX: leftX)
+        let rightHeight = height(atX: max(0, min(widthPoints, rightX)))
+        let leftJoin = CGPoint(x: leftX, y: baseY + CGFloat(leftHeight))
+        let rightJoin = CGPoint(x: rightX, y: baseY + CGFloat(rightHeight))
 
-        let leftJoin = CGPoint(x: 0, y: baseY + CGFloat(firstHeight))
-        let rightJoin = CGPoint(x: widthPoints, y: baseY + CGFloat(lastHeight))
-
-        var top: [CGPoint] = []
-
-        if outset > 0 {
-            let steps = 6
-            for step in 0..<steps {
-                let t = CGFloat(step) / CGFloat(steps)
-                let eased = CGFloat(Self.smoothstep(Float(t)))
-                top.append(CGPoint(
-                    x: -outset * (1 - t),
-                    y: (baseY - drop) + (drop + CGFloat(firstHeight)) * eased
-                ))
-            }
-        }
-
-        top.append(leftJoin)
+        var top: [CGPoint] = [leftJoin]
 
         let lastIndex = heights.count - 1
         for index in heights.indices {
             let centerX = (CGFloat(index) + 0.5) * cellWidth
-            guard centerX > 0.01, centerX < widthPoints - 0.01 else { continue }
+            let mappedX = leftX + (centerX / widthPoints) * drawWidth
+            guard mappedX > leftX + 0.01, mappedX < rightX - 0.01 else { continue }
             var height = heights[index]
             if index == lastIndex {
                 let cellStart = CGFloat(index) * cellWidth
                 let fraction = max(0, min(1, (widthPoints - cellStart) / cellWidth))
                 height *= Float(fraction) * edgeWeight(atX: centerX)
             }
-            top.append(CGPoint(x: centerX, y: baseY + CGFloat(height)))
+            top.append(CGPoint(x: mappedX, y: baseY + CGFloat(height)))
         }
 
         top.append(rightJoin)
-
-        if outset > 0 {
-            let steps = 6
-            for step in stride(from: steps - 1, through: 0, by: -1) {
-                let t = CGFloat(step) / CGFloat(steps)
-                let eased = CGFloat(Self.smoothstep(Float(t)))
-                top.append(CGPoint(
-                    x: widthPoints + outset * (1 - t),
-                    y: (baseY - drop) + (drop + CGFloat(lastHeight)) * eased
-                ))
-            }
-        }
 
         guard let start = top.first, let end = top.last else { return path }
         path.move(to: start)
@@ -349,25 +324,8 @@ public struct SnowCapHeightmap: Equatable {
             }
         }
 
-        // Underside of the right corner lobe back to the hard surface.
-        if outset > 0 {
-            path.addQuadCurve(
-                to: CGPoint(x: widthPoints, y: baseY),
-                control: CGPoint(x: widthPoints + outset * 0.55, y: baseY - drop * 0.16)
-            )
-        } else {
-            path.addLine(to: CGPoint(x: widthPoints, y: baseY))
-        }
-
-        path.addLine(to: CGPoint(x: 0, y: baseY))
-
-        // Underside of the left corner lobe.
-        if outset > 0 {
-            path.addQuadCurve(
-                to: start,
-                control: CGPoint(x: -outset * 0.55, y: baseY - drop * 0.16)
-            )
-        }
+        path.addLine(to: CGPoint(x: rightX, y: baseY))
+        path.addLine(to: CGPoint(x: leftX, y: baseY))
         path.closeSubpath()
         return path
     }

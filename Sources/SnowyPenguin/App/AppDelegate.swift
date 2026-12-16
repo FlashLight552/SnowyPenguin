@@ -247,7 +247,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         tracker.onWindowFramesChange = { [weak self] frames in
             Task { @MainActor in
-                self?.coordinator?.handleOnScreenWindowFrames(frames)
+                guard let self else { return }
+                self.coordinator?.handleOnScreenWindowFrames(frames)
+                // A focused/transient window can vanish without an AX notification (system
+                // dialogs/popups). If the active window token is no longer on screen, re-resolve
+                // focus so its snow cap is dropped immediately.
+                if let active = self.lastActiveSnapshot,
+                   active.token.value < (UInt64(1) << 62),
+                   !frames.keys.contains(active.token) {
+                    self.windowTracker?.refreshFromFrontmost()
+                }
             }
         }
         visibleWindowTracker = tracker

@@ -41,6 +41,7 @@ final class VisibleWindowTracker {
     private var lastSnapshots: [VisibleWindowSnapshot] = []
     private var lastWindowFrames: [WindowToken: CGRect] = [:]
     private let dragGate = DragRefreshGate()
+    private var reconcileTimer: Timer?
 
     private static let ignoredOwners: Set<String> = [
         "Dock",
@@ -86,12 +87,28 @@ final class VisibleWindowTracker {
         })
 
         installDragMonitors()
+        // Low-frequency reconciliation catches transient/system windows that disappear without
+        // a mouse-up, activation or termination notification (e.g. popup panels/dialogs). It only
+        // queries the window list while at least one tracked window exists.
+        let timer = Timer(timeInterval: 0.75, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.started else { return }
+                guard !self.lastSnapshots.isEmpty || !self.lastWindowFrames.isEmpty else { return }
+                self.forceRefresh()
+            }
+        }
+        timer.tolerance = 0.15
+        RunLoop.main.add(timer, forMode: .common)
+        reconcileTimer = timer
+
         refresh()
     }
 
     func stop() {
         guard started else { return }
         started = false
+        reconcileTimer?.invalidate()
+        reconcileTimer = nil
         let workspace = NSWorkspace.shared.notificationCenter
         workspaceObservers.forEach { workspace.removeObserver($0) }
         workspaceObservers.removeAll()

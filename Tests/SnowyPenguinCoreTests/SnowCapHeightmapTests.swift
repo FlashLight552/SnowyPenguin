@@ -99,16 +99,23 @@ final class SnowCapHeightmapTests: XCTestCase {
         map.accumulate(deltaTime: 1, rate: 12)
         let path = map.makePath(baseY: 5)
         let bounds = path.boundingBoxOfPath
-        // The top profile peaks at the accumulated height; both ends drape softly over the
-        // corners like sand (small rounded overflow outside [0, width] and below baseY) instead
-        // of ending in a vertical cut.
+        // The top profile peaks at the accumulated height and stays slightly inset from both
+        // horizontal edges, never protruding past the surface or below the base line.
         XCTAssertEqual(bounds.maxY, 17, accuracy: 0.01)
-        XCTAssertLessThan(bounds.minX, -1)
-        XCTAssertGreaterThan(bounds.maxX, 65)
-        XCTAssertGreaterThanOrEqual(bounds.minX, -12.01)
-        XCTAssertLessThanOrEqual(bounds.maxX, 76.01)
-        XCTAssertLessThan(bounds.minY, 5)
-        XCTAssertGreaterThanOrEqual(bounds.minY, 5 - 12.01)
+        XCTAssertGreaterThan(bounds.minX, 0.5)
+        XCTAssertLessThan(bounds.minX, 10)
+        XCTAssertLessThan(bounds.maxX, 64)
+        XCTAssertGreaterThan(bounds.maxX, 54)
+        XCTAssertGreaterThanOrEqual(bounds.minX, 0)
+        XCTAssertLessThanOrEqual(bounds.maxX, 64)
+        XCTAssertEqual(bounds.minY, 5, accuracy: 0.01)
+    }
+
+    func testDefaultMaxHeightIsLowerThanLegacyFortyEight() {
+        XCTAssertEqual(SnowCapHeightmap.defaultMaxHeight, 36, accuracy: 0.001)
+        var map = SnowCapHeightmap(width: 80, cellWidth: 8)
+        map.accumulate(deltaTime: 100, rate: 20)
+        XCTAssertEqual(map.peakHeight, 36, accuracy: 0.001)
     }
 
     func testEmptyHeightmapPathHasNoDrapeOrArea() {
@@ -170,9 +177,9 @@ final class SnowCapHeightmapTests: XCTestCase {
         let path = map.makePath(baseY: 80, includeDrape: false)
         let bounds = path.boundingBoxOfPath
         XCTAssertGreaterThanOrEqual(bounds.minY, 80 - 0.001)
-        XCTAssertLessThanOrEqual(bounds.minX, 0.001)
-        XCTAssertGreaterThanOrEqual(bounds.maxX, 200 - 0.001)
-        XCTAssertLessThanOrEqual(bounds.maxX, 200.001)
+        XCTAssertGreaterThan(bounds.minX, 0)
+        XCTAssertLessThan(bounds.maxX, 200)
+        XCTAssertGreaterThan(bounds.maxX, 190)
         XCTAssertEqual(bounds.maxY, 80 + CGFloat(map.peakHeight), accuracy: 0.05)
     }
 

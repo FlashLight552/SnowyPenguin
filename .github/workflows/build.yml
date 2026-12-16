@@ -78,6 +78,28 @@ jobs:
           file "$APP/Contents/MacOS/SnowyPenguin"
           du -sh "$APP"
 
+      - name: Smoke test launch
+        run: |
+          APP="$PWD/dist/SnowyPenguin.app"
+          LOG="$PWD/dist/launch.log"
+          "$APP/Contents/MacOS/SnowyPenguin" >"$LOG" 2>&1 &
+          PID=$!
+          sleep 6
+          if ! kill -0 "$PID" 2>/dev/null; then
+            echo "App exited during startup (smoke test failed)"
+            cat "$LOG" || true
+            ls -lt "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | head -10 || true
+            for report in "$HOME/Library/Logs/DiagnosticReports"/SnowyPenguin*; do
+              [ -f "$report" ] && cat "$report"
+            done
+            exit 1
+          fi
+          echo "App stayed alive after launch:"
+          ps -p "$PID" -o pid,stat,etime,command || true
+          kill "$PID" 2>/dev/null || true
+          wait "$PID" 2>/dev/null || true
+          cat "$LOG" || true
+
       - name: Package zip
         run: |
           mkdir -p dist

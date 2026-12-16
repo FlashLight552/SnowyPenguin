@@ -311,6 +311,57 @@ final class OverlayCoordinator {
         abs(lhs.height - rhs.height) <= tolerance
     }
 
+    private func subtractRange(_ cut: ClosedRange<CGFloat>, from segments: [ClosedRange<CGFloat>]) -> [ClosedRange<CGFloat>] {
+        var result: [ClosedRange<CGFloat>] = []
+        for segment in segments {
+            if cut.upperBound <= segment.lowerBound || cut.lowerBound >= segment.upperBound {
+                result.append(segment)
+                continue
+            }
+            if segment.lowerBound < cut.lowerBound - 0.5 {
+                result.append(segment.lowerBound...min(segment.upperBound, cut.lowerBound))
+            }
+            if segment.upperBound > cut.upperBound + 0.5 {
+                result.append(max(segment.lowerBound, cut.upperBound)...segment.upperBound)
+            }
+        }
+        return result.filter { $0.upperBound - $0.lowerBound > 0.5 }
+    }
+
+    /// Snow accumulates on the Dock only where no visible window sits above that part of the bar.
+    private func dockSnowSegments(
+        dock: DockGeometry,
+        screen: ScreenDescriptor,
+        windowFrames: [CGRect]
+    ) -> [ClosedRange<CGFloat>] {
+        var segments = [dock.snowRange]
+        for frame in windowFrames {
+            guard frame.maxY > dock.ledgeY + 1,
+                  !frame.intersection(screen.frame).isNull else { continue }
+            let lower = max(dock.snowRange.lowerBound, frame.minX)
+            let upper = min(dock.snowRange.upperBound, frame.maxX)
+            guard upper - lower > 0.5 else { continue }
+            segments = subtractRange(lower...upper, from: segments)
+            if segments.isEmpty { break }
+        }
+        return segments
+    }
+
+    /// A window whose top edge lies within the bottom Dock's band is hidden behind the Dock;
+    /// it should not produce a snow cap (e.g. windows sliding down during Show Desktop).
+    private func trimmedWindowSegments(
+        initial: [ClosedRange<CGFloat>]?,
+        frame: CGRect,
+        screen: ScreenDescriptor,
+        dock: DockGeometry?
+    ) -> [ClosedRange<CGFloat>]? {
+        guard let dock, dock.edge == .bottom else { return initial }
+        guard frame.maxY <= dock.ledgeY + 1, frame.maxY >= screen.frame.minY - 1 else {
+            return initial
+        }
+        return []
+    }
+
     private func matchingFrozenToken(for frame: CGRect, pid: Int32, among tokens: Set<WindowToken>) -> WindowToken? {
         var best: WindowToken?
         var bestDistance = CGFloat.greatestFiniteMagnitude
@@ -379,30 +430,39 @@ final class OverlayCoordinator {
         }
 
         let activeToken = activeWindow?.token
+        let allVisibleWindowFrames: [CGRect] = ([activeWindow?.frame].compactMap { $0 } + backgroundWindows.map(\.frame))
 
         if let activeWindow, let screen = ScreenGeometry.screen(containing: activeWindow.frame, screens: screens) {
-            add(SurfaceLayout(
-                id: .window(activeWindow.token),
-                screenID: screen.id,
-                baseX: activeWindow.frame.minX,
-                topY: min(activeWindow.frame.maxY, screen.visibleFrame.maxY),
-                width: activeWindow.frame.width,
-                isLive: true
-            ))
+            let dock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen)
+            let segments = trimmedWindowSegments(initial: nil, frame: activeWindow.frame, screen: screen, dock: dock)
+            if segments?.isEmpty != true {
+                add(SurfaceLayout(
+                    id: .window(activeWindow.token),
+                    screenID: screen.id,
+                    baseX: activeWindow.frame.minX,
+                    topY: min(activeWindow.frame.maxY, screen.visibleFrame.maxY),
+                    width: activeWindow.frame.width,
+                    isLive: true,
+                    visibleXSegments: segments
+                ))
+            }
         }
 
         // Persistent Dock surface for every connected display. Fall back to visibleFrame geometry
         // when DockTracker has not reported the bar yet, so the penguin always stands on top of
-        // the Dock instead of walking across its icons.
+        // the Dock instead of walking across its icons. The Dock snow cap only accumulates on
+        // portions that are not underneath a visible window above the Dock.
         for screen in screens {
             if let dock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen) {
+                let snowSegments = dockSnowSegments(dock: dock, screen: screen, windowFrames: allVisibleWindowFrames)
                 add(SurfaceLayout(
                     id: .dock(screenID: screen.id),
                     screenID: screen.id,
                     baseX: dock.snowRange.lowerBound,
                     topY: dock.ledgeY,
                     width: dock.snowWidth,
-                    isLive: true
+                    isLive: true,
+                    snowXSegments: snowSegments
                 ))
             } else if structureSurfaces.contains(.dock(screenID: screen.id)),
                       let lastDock = lastDockGeometries[screen.id] {
@@ -445,8 +505,13 @@ final class OverlayCoordinator {
             guard !includedWindowTokens.contains(token) else { continue }
             includedWindowTokens.insert(token)
 
-            let segments = snapshot.visibleSegments
-            guard !segments.isEmpty else { continue }
+            let hostDock = dockGeometries[host.id] ?? ScreenGeometry.fallbackDockGeometry(for: host)
+            guard let segments = trimmedWindowSegments(
+                initial: snapshot.visibleSegments,
+                frame: snapshot.frame,
+                screen: host,
+                dock: hostDock
+            ), !segments.isEmpty else { continue }
             add(SurfaceLayout(
                 id: .window(token),
                 screenID: host.id,
@@ -468,6 +533,9 @@ final class OverlayCoordinator {
             // fully covered windows but excludes minimized/hidden/Show-Desktop ones).
             guard let frame = backgroundFrames[token] else { continue }
             guard let screen = ScreenGeometry.screen(containing: frame, screens: screens) else { continue }
+            let hostDock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen)
+            guard let segments = trimmedWindowSegments(initial: nil, frame: frame, screen: screen, dock: hostDock),
+                  segments?.isEmpty != true else { continue }
             add(SurfaceLayout(
                 id: .window(token),
                 screenID: screen.id,
@@ -475,7 +543,8 @@ final class OverlayCoordinator {
                 topY: min(frame.maxY, screen.visibleFrame.maxY),
                 width: frame.width,
                 isLive: false,
-                isBackground: true
+                isBackground: true,
+                visibleXSegments: segments
             ))
         }
 

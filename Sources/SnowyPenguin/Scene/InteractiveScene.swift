@@ -22,13 +22,15 @@ private final class SurfaceRuntime {
     var isBackground: Bool
     /// Visible local x segments for background windows; nil means the whole top edge is open.
     var visibleSegments: [ClosedRange<CGFloat>]?
+    /// Local x segments where a snow cap may accumulate (nil follows `visibleSegments`).
+    var snowSegments: [ClosedRange<CGFloat>]?
     var heightmap: SnowCapHeightmap
     let capNode: SnowCapNode
     var dirty = true
     var forceRedraw = true
     var lastRedrawTime: TimeInterval = -10
 
-    init(id: SnowSurfaceID, layout: SurfaceLayout, localX: CGFloat, localY: CGFloat, width: CGFloat, heightmap: SnowCapHeightmap, capNode: SnowCapNode, visibleSegments: [ClosedRange<CGFloat>]?) {
+    init(id: SnowSurfaceID, layout: SurfaceLayout, localX: CGFloat, localY: CGFloat, width: CGFloat, heightmap: SnowCapHeightmap, capNode: SnowCapNode, visibleSegments: [ClosedRange<CGFloat>]?, snowSegments: [ClosedRange<CGFloat>]?) {
         self.id = id
         self.layout = layout
         self.localX = localX
@@ -37,6 +39,7 @@ private final class SurfaceRuntime {
         self.isLive = layout.isLive
         self.isBackground = layout.isBackground
         self.visibleSegments = visibleSegments
+        self.snowSegments = snowSegments
         self.heightmap = heightmap
         self.capNode = capNode
     }
@@ -416,16 +419,20 @@ final class InteractiveScene: SKScene {
         notifyReasonsIfChanged()
     }
 
-    private func localVisibleSegments(for layout: SurfaceLayout) -> [ClosedRange<CGFloat>]? {
-        guard let global = layout.visibleXSegments else { return nil }
-        let width = max(1, layout.width)
+    private func localSegments(from global: [ClosedRange<CGFloat>]?, baseX: CGFloat, width: CGFloat) -> [ClosedRange<CGFloat>]? {
+        guard let global else { return nil }
+        let safeWidth = max(1, width)
         let local: [ClosedRange<CGFloat>] = global.compactMap { segment in
-            let lower = max(0, segment.lowerBound - layout.baseX)
-            let upper = min(width, segment.upperBound - layout.baseX)
+            let lower = max(0, segment.lowerBound - baseX)
+            let upper = min(safeWidth, segment.upperBound - baseX)
             guard upper - lower > 0.5 else { return nil }
             return lower...upper
         }.sorted { $0.lowerBound < $1.lowerBound }
         return local
+    }
+
+    private func effectiveSnowSegments(for runtime: SurfaceRuntime) -> [ClosedRange<CGFloat>]? {
+        runtime.snowSegments ?? runtime.visibleSegments
     }
 
     private func addSurface(id: SnowSurfaceID, layout: SurfaceLayout) {
@@ -444,7 +451,8 @@ final class InteractiveScene: SKScene {
             width: width,
             heightmap: heightmap,
             capNode: capNode,
-            visibleSegments: localVisibleSegments(for: layout)
+            visibleSegments: localSegments(from: layout.visibleXSegments, baseX: layout.baseX, width: width),
+            snowSegments: localSegments(from: layout.snowXSegments, baseX: layout.baseX, width: width)
         )
         capNode.position = CGPoint(x: localX, y: localY)
         capNode.update(heightmap: heightmap)
@@ -455,7 +463,7 @@ final class InteractiveScene: SKScene {
     private func updateSurface(_ runtime: SurfaceRuntime, layout: SurfaceLayout) {
         let oldLocalX = runtime.localX
         let oldLocalY = runtime.localY
-        let oldVisibleSegments = runtime.visibleSegments
+        let oldEffectiveSnow = effectiveSnowSegments(for: runtime)
         let oldWidth = runtime.width
 
         runtime.layout = layout
@@ -464,7 +472,9 @@ final class InteractiveScene: SKScene {
         runtime.width = max(1, layout.width)
         runtime.isLive = layout.isLive
         runtime.isBackground = layout.isBackground
-        runtime.visibleSegments = localVisibleSegments(for: layout)
+        runtime.visibleSegments = localSegments(from: layout.visibleXSegments, baseX: layout.baseX, width: runtime.width)
+        runtime.snowSegments = localSegments(from: layout.snowXSegments, baseX: layout.baseX, width: runtime.width)
+        let newEffectiveSnow = effectiveSnowSegments(for: runtime)
 
         let deltaX = runtime.localX - oldLocalX
         let deltaY = runtime.localY - oldLocalY
@@ -478,13 +488,13 @@ final class InteractiveScene: SKScene {
         var heightmapChanged = resized
         var removedByTruncate: Float = 0
 
-        // Background window top edges: snow in newly covered/occluded segments is truncated.
-        if let segments = runtime.visibleSegments, segments != oldVisibleSegments {
+        // Background windows and Dock cap: snow in newly covered/occluded segments is truncated.
+        if let segments = newEffectiveSnow, segments != oldEffectiveSnow {
             removedByTruncate = runtime.heightmap.truncate(outside: segments)
             if removedByTruncate > 0.001 {
                 heightmapChanged = true
             }
-        } else if runtime.visibleSegments == nil, oldVisibleSegments != nil {
+        } else if newEffectiveSnow == nil, oldEffectiveSnow != nil {
             // Edge became fully visible again; nothing to truncate.
         }
 
@@ -759,7 +769,7 @@ final class InteractiveScene: SKScene {
                     runtime.heightmap.accumulate(
                         deltaTime: dt,
                         rate: settings.capAccumulationRate,
-                        segments: runtime.visibleSegments
+                        segments: effectiveSnowSegments(for: runtime)
                     )
                 }
             case .window:
@@ -770,7 +780,7 @@ final class InteractiveScene: SKScene {
                         runtime.heightmap.accumulate(
                             deltaTime: dt,
                             rate: settings.capAccumulationRate,
-                            segments: runtime.visibleSegments
+                            segments: effectiveSnowSegments(for: runtime)
                         )
                     }
                 } else {
@@ -780,7 +790,7 @@ final class InteractiveScene: SKScene {
                             runtime.heightmap.accumulate(
                                 deltaTime: dt,
                                 rate: settings.capAccumulationRate,
-                                segments: runtime.visibleSegments
+                                segments: effectiveSnowSegments(for: runtime)
                             )
                         }
                     case .melt:

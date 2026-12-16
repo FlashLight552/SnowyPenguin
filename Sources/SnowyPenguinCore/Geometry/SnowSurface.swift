@@ -37,8 +37,11 @@ public struct SurfaceLayout: Equatable {
     /// snowed on along their uncovered top-edge segments.
     public let isBackground: Bool
     /// Global x ranges of the top edge that are not covered by higher windows.
-    /// `nil` means the whole edge is visible.
+    /// `nil` means the whole edge is visible. Used for both snow caps and walkable ledges.
     public let visibleXSegments: [ClosedRange<CGFloat>]?
+    /// Global x ranges where a snow cap may accumulate (Dock: only portions not underneath a
+    /// window above the Dock). `nil` falls back to `visibleXSegments`/the full width.
+    public let snowXSegments: [ClosedRange<CGFloat>]?
 
     public init(
         id: SnowSurfaceID,
@@ -48,7 +51,8 @@ public struct SurfaceLayout: Equatable {
         width: CGFloat,
         isLive: Bool,
         isBackground: Bool = false,
-        visibleXSegments: [ClosedRange<CGFloat>]? = nil
+        visibleXSegments: [ClosedRange<CGFloat>]? = nil,
+        snowXSegments: [ClosedRange<CGFloat>]? = nil
     ) {
         self.id = id
         self.screenID = screenID
@@ -58,5 +62,6 @@ public struct SurfaceLayout: Equatable {
         self.isLive = isLive
         self.isBackground = isBackground
         self.visibleXSegments = visibleXSegments
+        self.snowXSegments = snowXSegments
     }
 }

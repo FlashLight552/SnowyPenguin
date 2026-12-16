@@ -244,6 +244,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.coordinator?.handleVisibleBackgroundWindows(snapshots)
             }
         }
+        tracker.onWindowFramesChange = { [weak self] frames in
+            Task { @MainActor in
+                self?.coordinator?.handleOnScreenWindowFrames(frames)
+            }
+        }
         visibleWindowTracker = tracker
         tracker.start()
     }

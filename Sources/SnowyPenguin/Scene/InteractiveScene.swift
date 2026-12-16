@@ -2419,11 +2419,16 @@ final class InteractiveScene: SKScene {
                 anchorX = clamp(otherX + direction * (other.maxRadius + 40), 24, max(24, runtime.width - 24))
             }
         }
+        // Use the same builder and natural size-class variation as user-rolled snowballs so
+        // penguin-built snowmen are indistinguishable from hand-built ones.
+        let baseRadius = CGFloat.random(in: SnowballSizeClass.largeRange)
+        let middleRadius = CGFloat.random(in: SnowballSizeClass.mediumRange)
+        let headRadius = CGFloat.random(in: SnowballSizeClass.smallRange)
         var model = PlacedSnowStack(surface: surface, anchorX: anchorX)
         var rng = SystemRandomNumberGenerator()
-        _ = SnowmanBuilder.appendTier(radius: 32, to: &model, using: &rng)
-        _ = SnowmanBuilder.appendTier(radius: 22, to: &model, using: &rng)
-        _ = SnowmanBuilder.appendTier(radius: 14, to: &model, using: &rng)
+        _ = SnowmanBuilder.appendTier(radius: baseRadius, to: &model, using: &rng)
+        _ = SnowmanBuilder.appendTier(radius: middleRadius, to: &model, using: &rng)
+        _ = SnowmanBuilder.appendTier(radius: headRadius, to: &model, using: &rng)
         addStructure(model: model, anchorX: anchorX)
         if let stack = structures[model.id] {
             finishSnowmanAssembly(stack)

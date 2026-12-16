@@ -27,6 +27,10 @@ private final class DragRefreshGate {
 @MainActor
 final class VisibleWindowTracker {
     var onChange: (([VisibleWindowSnapshot]) -> Void)?
+    /// AppKit-global frames of every normal on-screen window, including ones that are fully
+    /// covered or have their top edge under the menu bar. Used to keep snow structures attached
+    /// to their window even while another window is in front.
+    var onWindowFramesChange: (([WindowToken: CGRect]) -> Void)?
 
     private var workspaceObservers: [NSObjectProtocol] = []
     private var defaultObservers: [NSObjectProtocol] = []
@@ -34,6 +38,7 @@ final class VisibleWindowTracker {
     private var dragLocalMonitor: Any?
     private var started = false
     private var lastSnapshots: [VisibleWindowSnapshot] = []
+    private var lastWindowFrames: [WindowToken: CGRect] = [:]
     private let dragGate = DragRefreshGate()
 
     private static let ignoredOwners: Set<String> = [
@@ -111,6 +116,7 @@ final class VisibleWindowTracker {
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
+            emitWindowFrames([:])
             emit([])
             return
         }
@@ -153,8 +159,23 @@ final class VisibleWindowTracker {
             ))
         }
 
+        var frames: [WindowToken: CGRect] = [:]
+        for candidate in candidates {
+            let intersectsScreen = screens.contains { !candidate.frame.intersection($0.frame).isNull }
+            if intersectsScreen {
+                frames[candidate.token] = candidate.frame
+            }
+        }
+        emitWindowFrames(frames)
+
         let snapshots = VisibleWindowGeometry.resolve(candidates: candidates, screens: screens)
         emit(snapshots)
+    }
+
+    private func emitWindowFrames(_ frames: [WindowToken: CGRect]) {
+        guard frames != lastWindowFrames else { return }
+        lastWindowFrames = frames
+        onWindowFramesChange?(frames)
     }
 
     private func emit(_ snapshots: [VisibleWindowSnapshot]) {

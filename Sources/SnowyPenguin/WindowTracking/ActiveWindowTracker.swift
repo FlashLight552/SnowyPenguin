@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import Foundation
 import QuartzCore
 import SnowyPenguinCore
@@ -291,8 +292,7 @@ final class ActiveWindowTracker {
             }
         }
 
-        let token = WindowToken(pid: Int32(pid), value: nextTokenValue)
-        nextTokenValue += 1
+        let token = stableToken(for: pid, window: window)
         let ref = WindowReference(token: token, pid: pid, appElement: appElement, windowElement: window)
         activeRef = ref
 
@@ -309,6 +309,55 @@ final class ActiveWindowTracker {
             pinnedRegistry.noteActiveWindow(ref)
             publishFrame(for: ref)
         }
+    }
+
+    /// Uses the window server's `CGWindowNumber` as the token value whenever possible so the
+    /// focused AX window and its background-window surface share one stable id. This lets snowmen
+    /// (whether built by the user or by the penguin) survive focus changes and occlusion.
+    private func stableToken(for pid: pid_t, window: AXUIElement) -> WindowToken {
+        if let frame = AXGeometry.appKitFrame(of: window),
+           let number = Self.cgWindowNumber(pid: pid, matching: frame) {
+            return WindowToken(pid: Int32(pid), value: number)
+        }
+        // Synthetic fallback kept far away from real CGWindowNumber values.
+        let value = (UInt64(1) << 62) | nextTokenValue
+        nextTokenValue += 1
+        return WindowToken(pid: Int32(pid), value: value)
+    }
+
+    private static func cgWindowNumber(pid: pid_t, matching frame: CGRect) -> UInt64? {
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return nil }
+        let primaryHeight = ScreenProvider.primaryScreenHeight
+        var best: (number: UInt64, distance: CGFloat)?
+
+        for info in infoList {
+            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  ownerPID == pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            guard layer == 0 else { continue }
+            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
+                  let x = (bounds["X"] as? NSNumber)?.doubleValue,
+                  let y = (bounds["Y"] as? NSNumber)?.doubleValue,
+                  let width = (bounds["Width"] as? NSNumber)?.doubleValue,
+                  let height = (bounds["Height"] as? NSNumber)?.doubleValue else { continue }
+            let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value ?? 0
+            guard number != 0 else { continue }
+
+            let cgRect = CGRect(x: x, y: y, width: width, height: height)
+            let appKitRect = ScreenGeometry.appKitRect(fromAX: cgRect, primaryScreenHeight: primaryHeight)
+            let distance = abs(appKitRect.minX - frame.minX) +
+                abs(appKitRect.minY - frame.minY) +
+                abs(appKitRect.width - frame.width) +
+                abs(appKitRect.height - frame.height)
+            if best == nil || distance < best!.distance {
+                best = (number, distance)
+            }
+        }
+        guard let best, best.distance <= 24 else { return nil }
+        return best.number
     }
 
     private func publishFrame(for ref: WindowReference) {

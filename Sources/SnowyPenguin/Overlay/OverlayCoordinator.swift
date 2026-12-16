@@ -16,6 +16,8 @@ final class OverlayCoordinator {
 
     private var activeWindow: ActiveWindowSnapshot?
     private var backgroundWindows: [VisibleWindowSnapshot] = []
+    /// Frames of all on-screen normal windows keyed by CG window token (including covered ones).
+    private var backgroundFrames: [WindowToken: CGRect] = [:]
     private var dockGeometries: [UInt32: DockGeometry] = [:]
     private var lastDockGeometries: [UInt32: DockGeometry] = [:]
     /// Latest known AppKit-global frame for every window that is active or carries structures.
@@ -116,6 +118,12 @@ final class OverlayCoordinator {
         for (id, geometry) in geometries {
             lastDockGeometries[id] = geometry
         }
+        recomputeGeometry()
+    }
+
+    func handleOnScreenWindowFrames(_ frames: [WindowToken: CGRect]) {
+        guard frames != backgroundFrames else { return }
+        backgroundFrames = frames
         recomputeGeometry()
     }
 
@@ -406,8 +414,9 @@ final class OverlayCoordinator {
 
             // Skip the focused window itself; it already has the active-window surface above.
             if let active = activeWindow,
-               snapshot.token.pid == active.token.pid,
-               framesNearlyEqual(snapshot.frame, active.frame, tolerance: 28) {
+               snapshot.token == active.token ||
+               (snapshot.token.pid == active.token.pid &&
+                framesNearlyEqual(snapshot.frame, active.frame, tolerance: 28)) {
                 continue
             }
 
@@ -436,10 +445,12 @@ final class OverlayCoordinator {
             ))
         }
 
-        // Frozen window surfaces that still carry snow structures after losing focus and were not
-        // present in the visible background snapshot list.
+        // Frozen window surfaces that still carry snow structures after losing focus, became
+        // fully covered or have their top edge under the menu bar. On-screen CG frames let these
+        // structures stay attached to background windows too, while disappearing from both maps
+        // means the window was minimized/closed and its structures are dropped.
         for token in frozenTokens where !includedWindowTokens.contains(token) {
-            guard let frame = windowFrames[token] else { continue }
+            guard let frame = windowFrames[token] ?? backgroundFrames[token] else { continue }
             guard let screen = ScreenGeometry.screen(containing: frame, screens: screens) else { continue }
             add(SurfaceLayout(
                 id: .window(token),

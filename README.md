@@ -8,7 +8,7 @@
 
 - **UI:** AppKit + SwiftUI (popover у menu bar), Core Animation (`CAEmitterLayer`, `CAShapeLayer`), SpriteKit (`SKView`).
 - **Збірка:** Swift Package Manager, macOS 13+, Swift 5.9+.
-- **Залежності:** відсутні. Сніжинки й сніговики малюються програмно; пінгвін використовує 48 PNG-кадрів із `Sources/SnowyPenguin/Resources/PenguinSprites/` (13 анімацій, `SKTexture.filteringMode = .nearest`) із процедурним векторним fallback, якщо кадр відсутній.
+- **Залежності:** відсутні. Сніжинки й сніговики малюються програмно; пінгвін використовує 52 PNG-кадри із `Sources/SnowyPenguin/Resources/PenguinSprites/` (13 анімацій разом із `dive`, `SKTexture.filteringMode = .nearest`) із процедурним векторним fallback, якщо кадр відсутній.
 
 ## Швидкий старт
 

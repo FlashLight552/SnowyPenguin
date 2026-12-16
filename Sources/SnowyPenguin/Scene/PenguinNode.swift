@@ -13,7 +13,7 @@ private func penguinEllipse(width: CGFloat, height: CGFloat, fill: NSColor, stro
     return node
 }
 
-/// Frame-based penguin animations backed by the 48 PNG sprites in
+/// Frame-based penguin animations backed by the 52 PNG sprites in
 /// `Resources/PenguinSprites/`. Frame counts and timing mirror the sprite sheet.
 enum PenguinAnimation: String, CaseIterable, Equatable {
     case idle

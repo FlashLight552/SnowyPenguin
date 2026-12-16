@@ -66,7 +66,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist"
           SPRITES="$(find "$APP/Contents/Resources" -type d -name PenguinSprites -print -quit)"
           test -d "$SPRITES"
-          test "$(find "$SPRITES" -name 'penguin_*.png' | wc -l | tr -d ' ')" = "48"
+          test "$(find "$SPRITES" -name 'penguin_*.png' | wc -l | tr -d ' ')" = "52"
+          for frame in penguin_dive_0.png penguin_dive_1.png penguin_dive_2.png penguin_dive_3.png; do
+            test -f "$SPRITES/$frame"
+          done
           codesign --verify --deep --strict --verbose=2 "$APP"
           lipo -info "$APP/Contents/MacOS/SnowyPenguin"
           ARCHS="$(lipo -archs "$APP/Contents/MacOS/SnowyPenguin")"

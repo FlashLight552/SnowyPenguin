@@ -81,39 +81,55 @@ enum PenguinAnimation: String, CaseIterable, Equatable {
     }
 }
 
-/// Safe resource-bundle lookup for the SwiftPM-generated bundle. SwiftPM's `Bundle.module`
-/// accessor calls `fatalError` when the bundle is not where it expects, which would crash the
-/// whole app at launch; returning nil instead lets `PenguinNode` use its vector fallback.
+/// Locates the `PenguinSprites` directory without using SwiftPM's `Bundle.module`.
+/// `Bundle.module` calls `fatalError` when the resource bundle is not where SwiftPM expects
+/// (it looks next to the `.app` bundle, not in `Contents/Resources`), which crashed the app at
+/// launch. This lookup checks every sensible location and returns nil so the procedural vector
+/// penguin can be used as a fallback instead of terminating the process.
 private enum PenguinResourceLocator {
     private final class BundleToken: NSObject {}
 
-    static let bundle: Bundle? = {
+    static let spriteDirectory: URL? = {
+        let fileManager = FileManager.default
         let bundleName = "SnowyPenguin_SnowyPenguin.bundle"
-        var candidates: [URL] = []
         let main = Bundle.main
+        var containerCandidates: [URL] = []
+
         if let resource = main.resourceURL {
-            candidates.append(resource.appendingPathComponent(bundleName))
+            containerCandidates.append(resource.appendingPathComponent(bundleName))
+            containerCandidates.append(resource)
         }
-        candidates.append(main.bundleURL.appendingPathComponent(bundleName))
-        candidates.append(main.bundleURL.appendingPathComponent("Contents/Resources/\(bundleName)"))
+        containerCandidates.append(main.bundleURL.appendingPathComponent(bundleName))
+        containerCandidates.append(main.bundleURL.appendingPathComponent("Contents/Resources/\(bundleName)"))
         if let executable = main.executableURL {
             let executableDirectory = executable.deletingLastPathComponent()
-            candidates.append(executableDirectory.appendingPathComponent(bundleName))
-            candidates.append(executableDirectory.deletingLastPathComponent().appendingPathComponent("Resources/\(bundleName)"))
+            containerCandidates.append(executableDirectory.appendingPathComponent(bundleName))
+            containerCandidates.append(executableDirectory.deletingLastPathComponent().appendingPathComponent("Resources/\(bundleName)"))
+            containerCandidates.append(executableDirectory.deletingLastPathComponent().appendingPathComponent("Resources"))
         }
         if let frameworkResource = Bundle(for: BundleToken.self).resourceURL {
-            candidates.append(frameworkResource.appendingPathComponent(bundleName))
+            containerCandidates.append(frameworkResource.appendingPathComponent(bundleName))
+            containerCandidates.append(frameworkResource)
         }
-        for url in candidates {
-            if let bundle = Bundle(url: url) {
-                return bundle
+
+        var directoryCandidates: [URL] = []
+        for container in containerCandidates {
+            directoryCandidates.append(container.appendingPathComponent("PenguinSprites"))
+            directoryCandidates.append(container)
+        }
+
+        let probeName = "penguin_idle_0.png"
+        for directory in directoryCandidates {
+            let probe = directory.appendingPathComponent(probeName)
+            if fileManager.fileExists(atPath: probe.path) {
+                return directory
             }
         }
         return nil
     }()
 }
 
-/// Loads every animation's frames once at startup from the bundled `PenguinSprites` resources.
+/// Loads every animation's frames once at startup from the bundled `PenguinSprites` PNG files.
 /// Any animation whose files are missing is simply absent so `PenguinNode` can fall back to
 /// the procedural vector penguin for that animation.
 final class PenguinSpriteAtlas {
@@ -121,19 +137,20 @@ final class PenguinSpriteAtlas {
 
     let textures: [PenguinAnimation: [SKTexture]]
 
+    var loadedFrameCount: Int {
+        textures.values.reduce(0) { $0 + $1.count }
+    }
+
     private init() {
         var loaded: [PenguinAnimation: [SKTexture]] = [:]
-        let resourceBundle = PenguinResourceLocator.bundle
+        let spriteDirectory = PenguinResourceLocator.spriteDirectory
         for animation in PenguinAnimation.allCases {
             var frames: [SKTexture] = []
             var complete = true
             for index in 0..<animation.frameCount {
                 let name = animation.textureName(index: index)
-                guard let url = resourceBundle?.url(
-                    forResource: name,
-                    withExtension: "png",
-                    subdirectory: "PenguinSprites"
-                ), let image = NSImage(contentsOf: url) else {
+                guard let url = spriteDirectory?.appendingPathComponent("\(name).png"),
+                      let image = NSImage(contentsOf: url) else {
                     complete = false
                     break
                 }

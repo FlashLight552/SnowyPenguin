@@ -71,6 +71,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
+        // 2b. Menu bar UI + shared right-click context menu. Created before window/system
+        // trackers start so the status item exists even if a tracker needs a moment or fails.
+        let menuController = PenguinContextMenuController()
+        menuController.currentScale = { [weak self] in self?.store.settings.penguinSize ?? SnowSettings.defaultPenguinSize }
+        menuController.isSnowfallEnabled = { [weak self] in (self?.store.settings.snowIntensity ?? 0) > 0.001 }
+        menuController.isMeltingEnabled = { [weak self] in self?.store.settings.focusBehavior == .melt }
+        menuController.onCommand = { [weak self] command in
+            self?.handlePenguinCommand(command)
+        }
+        penguinMenuController = menuController
+        coordinator.contextMenuProvider = { [weak menuController] in menuController?.makeMenu() }
+        menuBarController = MenuBarController(store: store, contextMenuController: menuController)
+
         // 3. System state (lock, display sleep, session, spaces, displays).
         let systemMonitor = SystemStateMonitor()
         systemMonitor.onEvent = { [weak self] event in
@@ -116,19 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        // 7. Menu bar UI + shared right-click context menu.
-        let menuController = PenguinContextMenuController()
-        menuController.currentScale = { [weak self] in self?.store.settings.penguinSize ?? SnowSettings.defaultPenguinSize }
-        menuController.isSnowfallEnabled = { [weak self] in (self?.store.settings.snowIntensity ?? 0) > 0.001 }
-        menuController.isMeltingEnabled = { [weak self] in self?.store.settings.focusBehavior == .melt }
-        menuController.onCommand = { [weak self] command in
-            self?.handlePenguinCommand(command)
-        }
-        penguinMenuController = menuController
-        coordinator.contextMenuProvider = { [weak menuController] in menuController?.makeMenu() }
-        menuBarController = MenuBarController(store: store, contextMenuController: menuController)
-
-        // 8. Self-updater (GitHub Releases). The initial check is delayed and one-shot.
+        // 7. Self-updater (GitHub Releases). The initial check is delayed and one-shot.
         let updater = UpdateController(autoUpdateEnabled: store.settings.autoUpdateEnabled)
         updater.onStatusChange = { [weak self] status in
             self?.store.setUpdateStatus(text: status.message, busy: status.isBusy, failed: status.isFailure)
@@ -136,7 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.updateController = updater
         updater.start()
 
-        // 9. Final initial state reconciliation.
+        // 8. Final initial state reconciliation.
         reconcilePause(forceCoordinator: true)
         store.setPause(summary: pause.summary, paused: pause.isPaused)
         store.setStructureCounts(total: 0, snowmen: 0)

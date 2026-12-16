@@ -148,6 +148,7 @@ final class DockTracker {
 
             let appKitRect = ScreenGeometry.appKitRect(fromAX: cgRect, primaryScreenHeight: primaryHeight)
             guard let host = ScreenGeometry.screen(containing: appKitRect, screens: screens) else { continue }
+            guard Self.isPlausibleDockRect(appKitRect, on: host) else { continue }
             let isDockLayer = layer == dockLayer
             let area = cgRect.width * cgRect.height
             if let existing = bestByScreen[host.id] {
@@ -163,6 +164,37 @@ final class DockTracker {
             result[id] = entry.rect
         }
         return result
+    }
+
+    /// Rejects Dock-process helper windows that cover most of a display (e.g. backdrop/full-screen
+    /// windows) so Dock geometry always describes the actual bar along the reserved screen edge.
+    private static func isPlausibleDockRect(_ rect: CGRect, on screen: ScreenDescriptor) -> Bool {
+        let frame = screen.frame
+        guard frame.width > 0, frame.height > 0, rect.width > 40, rect.height > 20 else { return false }
+        let screenArea = frame.width * frame.height
+        guard rect.width * rect.height <= screenArea * 0.4 else { return false }
+        guard rect.intersection(frame).width > 40, rect.intersection(frame).height > 20 else { return false }
+
+        guard let fallback = ScreenGeometry.fallbackDockGeometry(for: screen) else {
+            // No reserved Dock space on this display: only accept a thin bar touching an edge.
+            let tolerance: CGFloat = 6
+            let bottomBar = abs(rect.minY - frame.minY) <= tolerance && rect.height <= frame.height * 0.3
+            let leftBar = abs(rect.minX - frame.minX) <= tolerance && rect.width <= frame.width * 0.3
+            let rightBar = abs(rect.maxX - frame.maxX) <= tolerance && rect.width <= frame.width * 0.3
+            return bottomBar || leftBar || rightBar
+        }
+
+        switch fallback.edge {
+        case .bottom:
+            let aligned = abs(rect.maxY - fallback.ledgeY) <= 60
+            return aligned && rect.width >= frame.width * 0.12 && rect.height <= frame.height * 0.45
+        case .left:
+            let aligned = abs(rect.maxX - fallback.dockRect.maxX) <= 60
+            return aligned && rect.height >= frame.height * 0.12 && rect.width <= frame.width * 0.45
+        case .right:
+            let aligned = abs(rect.minX - fallback.dockRect.minX) <= 60
+            return aligned && rect.height >= frame.height * 0.12 && rect.width <= frame.width * 0.45
+        }
     }
 
     private func ensureAXObserver(for pid: pid_t) {

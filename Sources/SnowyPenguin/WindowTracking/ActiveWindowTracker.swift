@@ -407,30 +407,16 @@ final class ActiveWindowTracker {
         let standardSubrole = kAXStandardWindowSubrole as String
         let focusedSubrole = (AXGeometry.copyAttribute(focusedWindow, kAXSubroleAttribute) as? String) ?? ""
         if focusedSubrole == "AXDesktop" { return false }
-
-        let screens = ScreenProvider.currentScreens()
-        if let frame = AXGeometry.appKitFrame(of: focusedWindow),
-           ScreenGeometry.isFullscreen(windowFrame: frame, screens: screens) {
-            // A screen-covering Finder window without a desktop subrole is the desktop backdrop,
-            // not a normal Finder document window.
-            return false
-        }
         if focusedSubrole == standardSubrole { return true }
 
+        // Finder's desktop window has a non-standard/desktop subrole and there are no standard
+        // Finder document windows; treat it as "no focused window" (full-screen snow, no pause).
         if let windowsValue = AXGeometry.copyAttribute(appElement, kAXWindowsAttribute),
            CFGetTypeID(windowsValue) == CFArrayGetTypeID(),
            let windows = windowsValue as? [AXUIElement] {
             for window in windows {
                 let subrole = (AXGeometry.copyAttribute(window, kAXSubroleAttribute) as? String) ?? ""
                 if subrole == standardSubrole { return true }
-            }
-        }
-
-        // If the focused window has no explicit desktop subrole, a non-screen-covering frame
-        // still identifies a normal Finder window.
-        if let frame = AXGeometry.appKitFrame(of: focusedWindow) {
-            if !ScreenGeometry.isFullscreen(windowFrame: frame, screens: screens) {
-                return true
             }
         }
         return false

@@ -110,6 +110,7 @@ final class VisibleWindowTracker {
     func forceRefresh() {
         let screens = ScreenProvider.currentScreens()
         guard !screens.isEmpty else {
+            emitWindowFrames([:])
             emit([])
             return
         }
@@ -136,6 +137,9 @@ final class VisibleWindowTracker {
             let ownerName = (info[kCGWindowOwnerName as String] as? String) ?? ""
             if Self.ignoredOwners.contains(ownerName) { continue }
 
+            if let onScreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue, !onScreen {
+                continue
+            }
             let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
             guard alpha > 0.05 else { continue }
 

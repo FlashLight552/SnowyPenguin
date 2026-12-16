@@ -210,6 +210,13 @@ final class InteractiveScene: SKScene {
         return min(size.height, max(1, localTop))
     }
 
+    /// Top of the reserved Dock area (or screen bottom). The bottom fallback ledge uses this
+    /// line so the penguin never walks across the Dock's icons in front of the bar.
+    private var safeBottomLocalY: CGFloat {
+        let localBottom = screen.visibleFrame.minY - screen.frame.minY
+        return min(max(0, localBottom), topClipLocalY)
+    }
+
     init(screen: ScreenDescriptor) {
         self.screen = screen
         super.init(size: CGSize(width: max(1, screen.frame.width), height: max(1, screen.frame.height)))
@@ -1601,7 +1608,7 @@ final class InteractiveScene: SKScene {
             guard penguin == nil else { return }
             let runtime = PenguinRuntime(size: settings.penguinSize)
             let ledges = availableLedges()
-            let start = ledges.first ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
+            let start = ledges.first ?? PenguinLedge(surface: nil, localX: 0, hardY: safeBottomLocalY, width: max(1, size.width))
             runtime.ledge = start
             let initialX = nearestVisibleX(to: start.midX, on: start)
             runtime.position = CGPoint(x: initialX, y: feetY(on: start, at: initialX))
@@ -1628,6 +1635,11 @@ final class InteractiveScene: SKScene {
         for runtime in surfaces.values where runtime.isLive {
             // Skip surfaces whose top edge is off-screen or hidden under the menu bar.
             guard runtime.width >= 28, runtime.localY >= 8, runtime.localY <= topClipLocalY - 4 else { continue }
+            // A window edge behind the reserved Dock bar is occluded by the Dock; never let the
+            // penguin walk across the Dock's icons there.
+            if !runtime.id.isDock, safeBottomLocalY > 1, runtime.localY < safeBottomLocalY - 0.5 {
+                continue
+            }
             if let segments = runtime.visibleSegments,
                !segments.contains(where: { $0.upperBound - $0.lowerBound > 8 }) {
                 continue
@@ -1642,7 +1654,7 @@ final class InteractiveScene: SKScene {
             return lhs.localX < rhs.localX
         }
         if result.isEmpty {
-            result.append(PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width)))
+            result.append(PenguinLedge(surface: nil, localX: 0, hardY: safeBottomLocalY, width: max(1, size.width)))
         }
         return result
     }
@@ -1778,7 +1790,7 @@ final class InteractiveScene: SKScene {
         penguin.shakingCooldown = max(0, penguin.shakingCooldown - dt)
 
         let ledges = availableLedges()
-        let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
+        let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: safeBottomLocalY, width: max(1, size.width))
 
         // 1. Relocation hop/flight between window, background window and Dock.
         if case .relocating = penguin.fsm.state, var relocation = penguin.relocation {
@@ -2398,8 +2410,9 @@ final class InteractiveScene: SKScene {
         }
 
         penguin.position.y = newY
-        if newY <= 0 {
-            let bottomLedge = PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
+        let bottomY = safeBottomLocalY
+        if newY <= bottomY {
+            let bottomLedge = PenguinLedge(surface: nil, localX: 0, hardY: bottomY, width: max(1, size.width))
             let landingX = clamp(penguin.position.x, bottomLedge.minX, bottomLedge.maxX)
             let dropHeight = max(0, penguin.fallStartY - bottomLedge.hardY)
             penguin.position = CGPoint(x: landingX, y: bottomLedge.hardY)
@@ -2581,7 +2594,7 @@ final class InteractiveScene: SKScene {
             applyPenguinEffects(penguin.fsm.handle(.cursorExited))
         }
         let ledges = availableLedges()
-        let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: 0, width: max(1, size.width))
+        let fallback = ledges.first(where: { $0.surface == nil }) ?? PenguinLedge(surface: nil, localX: 0, hardY: safeBottomLocalY, width: max(1, size.width))
         if penguin.ledge == nil {
             let start = ledges.first ?? fallback
             let x = nearestVisibleX(to: start.midX, on: start)

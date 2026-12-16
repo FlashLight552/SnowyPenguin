@@ -368,10 +368,6 @@ final class OverlayCoordinator {
         for screen in screens {
             let hole = holes[screen.id]
             snowControllers[screen.id]?.setHole(localRect: hole)
-            let dockLocal = dockGeometries[screen.id].flatMap {
-                ScreenGeometry.localIntersection(of: $0.dockRect, with: screen)
-            }
-            snowControllers[screen.id]?.setDockExclusion(localRect: dockLocal)
             stages[screen.id]?.scene.setActiveWindowHole(hole)
         }
 
@@ -395,9 +391,11 @@ final class OverlayCoordinator {
             ))
         }
 
-        // Persistent Dock surface for every connected display (auto-hidden Dock reports no geometry).
+        // Persistent Dock surface for every connected display. Fall back to visibleFrame geometry
+        // when DockTracker has not reported the bar yet, so the penguin always stands on top of
+        // the Dock instead of walking across its icons.
         for screen in screens {
-            if let dock = dockGeometries[screen.id] {
+            if let dock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen) {
                 add(SurfaceLayout(
                     id: .dock(screenID: screen.id),
                     screenID: screen.id,
@@ -466,7 +464,9 @@ final class OverlayCoordinator {
         // structures stay attached to background windows too, while disappearing from both maps
         // means the window was minimized/closed and its structures are dropped.
         for token in frozenTokens where !includedWindowTokens.contains(token) {
-            guard let frame = windowFrames[token] ?? backgroundFrames[token] else { continue }
+            // Only keep structures while the window is actually on screen (the CG list includes
+            // fully covered windows but excludes minimized/hidden/Show-Desktop ones).
+            guard let frame = backgroundFrames[token] else { continue }
             guard let screen = ScreenGeometry.screen(containing: frame, screens: screens) else { continue }
             add(SurfaceLayout(
                 id: .window(token),

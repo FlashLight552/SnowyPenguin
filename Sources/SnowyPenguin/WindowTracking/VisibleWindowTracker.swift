@@ -6,19 +6,6 @@ import Foundation
 import QuartzCore
 import SnowyPenguinCore
 
-@available(macOS 14.0, *)
-private final class DisplayLinkProxy: NSObject {
-    private let onTick: () -> Void
-
-    init(onTick: @escaping () -> Void) {
-        self.onTick = onTick
-    }
-
-    @objc func tick(_ link: CADisplayLink) {
-        onTick()
-    }
-}
-
 /// Tracks all normal on-screen windows (layer 0, standard AX window, >= 80x60 pt) and computes
 /// the uncovered segments of each top edge. Refreshes are event-driven only (activation, hide,
 /// deactivate, termination, Space/display changes, mouse-up and one-shot post-minimize sync);
@@ -51,8 +38,6 @@ final class VisibleWindowTracker {
     private var dragAXWindow: AXUIElement?
     private var dragToken: WindowToken?
     private var dragLastFrame: CGRect = .null
-    private var cadisplayLink: AnyObject?
-    private var displayLinkTarget: AnyObject?
     private var cvDisplayLink: CVDisplayLink?
 
     private static let ignoredOwners: Set<String> = [
@@ -465,25 +450,9 @@ final class VisibleWindowTracker {
 
     private func startDragDisplayLink() {
         stopDragDisplayLink()
-        if #available(macOS 14.0, *) {
-            startCADisplayLink()
-        } else {
-            startCVDisplayLink()
-        }
-    }
-
-    @available(macOS 14.0, *)
-    private func startCADisplayLink() {
-        let proxy = DisplayLinkProxy { [weak self] in
-            self?.dragTick()
-        }
-        let link = CADisplayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
-        link.add(to: .main, forMode: .common)
-        cadisplayLink = link
-        displayLinkTarget = proxy
-    }
-
-    private func startCVDisplayLink() {
+        // CVDisplayLink is available on every supported macOS version (13+) and is active only
+        // between mouse-down and mouse-up. The callback hops to the main actor and reads just
+        // the dragged window's AX position/size.
         var link: CVDisplayLink?
         guard CVDisplayLinkCreateWithActiveCGDisplays(&link) == kCVReturnSuccess,
               let link else { return }
@@ -496,11 +465,6 @@ final class VisibleWindowTracker {
     }
 
     private func stopDragDisplayLink() {
-        if #available(macOS 14.0, *) {
-            (cadisplayLink as? CADisplayLink)?.invalidate()
-        }
-        cadisplayLink = nil
-        displayLinkTarget = nil
         if let link = cvDisplayLink {
             CVDisplayLinkStop(link)
             cvDisplayLink = nil

@@ -18,6 +18,8 @@ final class OverlayCoordinator {
     private var backgroundWindows: [VisibleWindowSnapshot] = []
     /// Frames of all on-screen normal windows keyed by CG window token (including covered ones).
     private var backgroundFrames: [WindowToken: CGRect] = [:]
+    /// Live frames of the single window currently being dragged (display-link driven).
+    private var dragFrames: [WindowToken: CGRect] = [:]
     private var dockGeometries: [UInt32: DockGeometry] = [:]
     private var lastDockGeometries: [UInt32: DockGeometry] = [:]
     /// Latest known AppKit-global frame for every window that is active or carries structures.
@@ -129,6 +131,22 @@ final class OverlayCoordinator {
 
     func handleVisibleBackgroundWindows(_ snapshots: [VisibleWindowSnapshot]) {
         backgroundWindows = snapshots
+        recomputeGeometry()
+    }
+
+    /// Per-display-frame update for the dragged window. Avoids any full CG listing and moves
+    /// only that surface/SnowCapNode/structures/penguin by direct coordinate assignment.
+    func handleDraggedWindowFrame(token: WindowToken, frame: CGRect) {
+        dragFrames[token] = frame
+        if let active = activeWindow, active.token == token {
+            activeWindow = ActiveWindowSnapshot(token: active.token, frame: frame, bundleIdentifier: active.bundleIdentifier)
+        }
+        recomputeGeometry()
+    }
+
+    func handleDragEnded() {
+        guard !dragFrames.isEmpty else { return }
+        dragFrames.removeAll()
         recomputeGeometry()
     }
 
@@ -399,9 +417,10 @@ final class OverlayCoordinator {
             return
         }
 
+        let activeFrame: CGRect? = activeWindow.map { dragFrames[$0.token] ?? $0.frame }
         let activeTarget: ScreenDescriptor?
-        if let activeWindow {
-            activeTarget = ScreenGeometry.screen(containing: activeWindow.frame, screens: screens)
+        if let activeFrame {
+            activeTarget = ScreenGeometry.screen(containing: activeFrame, screens: screens)
         } else {
             activeTarget = ScreenGeometry.primaryScreen(in: screens)
         }
@@ -409,9 +428,9 @@ final class OverlayCoordinator {
 
         // 1. Focused-window hole in the snow mask + world-object clipping mask.
         var holes: [UInt32: CGRect] = [:]
-        if let activeWindow {
+        if let activeFrame {
             for screen in screens {
-                if let local = ScreenGeometry.localIntersection(of: activeWindow.frame, with: screen) {
+                if let local = ScreenGeometry.localIntersection(of: activeFrame, with: screen) {
                     holes[screen.id] = local
                 }
             }
@@ -430,18 +449,19 @@ final class OverlayCoordinator {
         }
 
         let activeToken = activeWindow?.token
-        let allVisibleWindowFrames: [CGRect] = ([activeWindow?.frame].compactMap { $0 } + backgroundWindows.map(\.frame))
+        let allVisibleWindowFrames: [CGRect] =
+            ([activeFrame].compactMap { $0 } + backgroundWindows.map { dragFrames[$0.token] ?? $0.frame })
 
-        if let activeWindow, let screen = ScreenGeometry.screen(containing: activeWindow.frame, screens: screens) {
+        if let activeWindow, let activeFrame, let screen = ScreenGeometry.screen(containing: activeFrame, screens: screens) {
             let dock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen)
-            let segments = trimmedWindowSegments(initial: nil, frame: activeWindow.frame, screen: screen, dock: dock)
+            let segments = trimmedWindowSegments(initial: nil, frame: activeFrame, screen: screen, dock: dock)
             if segments?.isEmpty != true {
                 add(SurfaceLayout(
                     id: .window(activeWindow.token),
                     screenID: screen.id,
-                    baseX: activeWindow.frame.minX,
-                    topY: min(activeWindow.frame.maxY, screen.visibleFrame.maxY),
-                    width: activeWindow.frame.width,
+                    baseX: activeFrame.minX,
+                    topY: min(activeFrame.maxY, screen.visibleFrame.maxY),
+                    width: activeFrame.width,
                     isLive: true,
                     visibleXSegments: segments
                 ))
@@ -484,20 +504,23 @@ final class OverlayCoordinator {
         var includedWindowTokens: Set<WindowToken> = []
 
         for snapshot in backgroundWindows {
-            guard let host = screens.first(where: { $0.id == snapshot.screenID }) else { continue }
-
             // Skip the focused window itself; it already has the active-window surface above.
             if let active = activeWindow,
+               let activeFrame,
                snapshot.token == active.token ||
                (snapshot.token.pid == active.token.pid &&
-                framesNearlyEqual(snapshot.frame, active.frame, tolerance: 28)) {
+                framesNearlyEqual(snapshot.frame, activeFrame, tolerance: 28)) {
                 continue
             }
+
+            let frame = dragFrames[snapshot.token] ?? snapshot.frame
+            guard let host = ScreenGeometry.screen(containing: frame, screens: screens)
+                ?? screens.first(where: { $0.id == snapshot.screenID }) else { continue }
 
             // If a pinned/frozen window with structures matches this background window, reuse its
             // token so snowmen stay anchored to the same live surface.
             let token: WindowToken
-            if let frozen = matchingFrozenToken(for: snapshot.frame, pid: snapshot.token.pid, among: frozenTokens) {
+            if let frozen = matchingFrozenToken(for: frame, pid: snapshot.token.pid, among: frozenTokens) {
                 token = frozen
             } else {
                 token = snapshot.token
@@ -505,19 +528,25 @@ final class OverlayCoordinator {
             guard !includedWindowTokens.contains(token) else { continue }
             includedWindowTokens.insert(token)
 
+            // During a background-window drag shift its visible edge segments by the live delta;
+            // full Z-order/segment recomputation happens on mouse-up.
+            let deltaX = frame.minX - snapshot.frame.minX
+            let shiftedSegments = snapshot.visibleSegments.map {
+                ($0.lowerBound + deltaX)...($0.upperBound + deltaX)
+            }
             let hostDock = dockGeometries[host.id] ?? ScreenGeometry.fallbackDockGeometry(for: host)
             guard let segments = trimmedWindowSegments(
-                initial: snapshot.visibleSegments,
-                frame: snapshot.frame,
+                initial: shiftedSegments,
+                frame: frame,
                 screen: host,
                 dock: hostDock
             ), !segments.isEmpty else { continue }
             add(SurfaceLayout(
                 id: .window(token),
                 screenID: host.id,
-                baseX: snapshot.frame.minX,
-                topY: min(snapshot.frame.maxY, host.visibleFrame.maxY),
-                width: snapshot.frame.width,
+                baseX: frame.minX,
+                topY: min(frame.maxY, host.visibleFrame.maxY),
+                width: frame.width,
                 isLive: true,
                 isBackground: true,
                 visibleXSegments: segments
@@ -531,7 +560,7 @@ final class OverlayCoordinator {
         for token in frozenTokens where !includedWindowTokens.contains(token) {
             // Only keep structures while the window is actually on screen (the CG list includes
             // fully covered windows but excludes minimized/hidden/Show-Desktop ones).
-            guard let frame = backgroundFrames[token] else { continue }
+            guard let frame = dragFrames[token] ?? backgroundFrames[token] else { continue }
             guard let screen = ScreenGeometry.screen(containing: frame, screens: screens) else { continue }
             let hostDock = dockGeometries[screen.id] ?? ScreenGeometry.fallbackDockGeometry(for: screen)
             let segments = trimmedWindowSegments(initial: nil, frame: frame, screen: screen, dock: hostDock)

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import Foundation
 import SnowyPenguinCore
 
@@ -132,6 +133,39 @@ enum AXGeometry {
         guard let value = copyAttribute(window, kAXMinimizedAttribute) else { return false }
         guard CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
         return CFBooleanGetValue(value as! CFBoolean)
+    }
+
+    /// True only for normal document/app windows (`AXStandardWindow`), excluding tooltips,
+    /// floating panels and system dialogs.
+    static func isStandardWindow(_ window: AXUIElement) -> Bool {
+        let subrole = (copyAttribute(window, kAXSubroleAttribute) as? String) ?? ""
+        return subrole == (kAXStandardWindowSubrole as String)
+    }
+
+    /// Checks the window server's on-screen state for a window token. Synthetic fallback
+    /// tokens (high bit set) cannot be looked up and are accepted here; AX minimized state
+    /// still guards them.
+    static func isWindowOnScreen(token: WindowToken) -> Bool {
+        guard token.value < (UInt64(1) << 62) else { return true }
+        guard let infoList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[String: Any]] else { return false }
+        for info in infoList {
+            guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value,
+                  number == token.value else { continue }
+            guard let owner = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  owner == token.pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+            guard layer == 0 else { continue }
+            let alpha = (info[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
+            guard alpha > 0.01 else { continue }
+            if let onScreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue, !onScreen {
+                continue
+            }
+            return true
+        }
+        return false
     }
 
     static func focusedWindow(of appElement: AXUIElement) -> AXUIElement? {

@@ -396,6 +396,12 @@ final class InteractiveScene: SKScene {
     // MARK: - Surface layouts
 
     func applyLayouts(_ layouts: [SurfaceLayout]) {
+        // Live drag frames arrive every display refresh; disable implicit Core Animation actions
+        // so SnowCapNode/SnowmanNode positions and paths update directly without interpolation.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         var incoming: [SnowSurfaceID: SurfaceLayout] = [:]
         for layout in layouts {
             incoming[layout.id] = layout

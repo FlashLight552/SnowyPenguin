@@ -8,6 +8,9 @@ import SnowyPenguinCore
 final class PinnedWindowRegistry {
     var onUpdate: ((PinnedWindowSnapshot) -> Void)?
     var onRemove: ((WindowToken) -> Void)?
+    /// One-shot hint for the visible-window tracker to reconcile after the Dock minimize
+    /// animation finishes.
+    var onLateSyncNeeded: (() -> Void)?
 
     private var pinned: Set<WindowToken> = []
     private var storedRefs: [WindowToken: WindowReference] = [:]
@@ -74,7 +77,7 @@ final class PinnedWindowRegistry {
     }
 
     private func ensureObservers() {
-        for token in pinned where token != activeToken {
+        for token in Array(pinned) where token != activeToken {
             if observers[token] == nil, let ref = storedRefs[token] {
                 startObserver(for: token, ref: ref)
             }
@@ -128,7 +131,13 @@ final class PinnedWindowRegistry {
     }
 
     private func publishFrame(for token: WindowToken, ref: WindowReference) {
-        guard let frame = AXGeometry.appKitFrame(of: ref.windowElement) else { return }
+        // Never render a pinned structure over a minimized/hidden window.
+        guard !AXGeometry.isMinimized(ref.windowElement),
+              AXGeometry.isWindowOnScreen(token: token),
+              let frame = AXGeometry.appKitFrame(of: ref.windowElement) else {
+            removePinnedToken(token)
+            return
+        }
         onUpdate?(PinnedWindowSnapshot(token: token, frame: frame))
     }
 
@@ -137,5 +146,6 @@ final class PinnedWindowRegistry {
         storedRefs.removeValue(forKey: token)
         pinned.remove(token)
         onRemove?(token)
+        onLateSyncNeeded?()
     }
 }

@@ -2,37 +2,19 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
-import QuartzCore
 import SnowyPenguinCore
-
-private final class ActiveDragGate {
-    private var lastPassed: CFTimeInterval = 0
-    // ~60 Hz while dragging so the snow cap and structures glide with the window.
-    private let interval: CFTimeInterval = 1.0 / 60.0
-
-    func shouldPass() -> Bool {
-        let now = CACurrentMediaTime()
-        guard now - lastPassed >= interval else { return false }
-        lastPassed = now
-        return true
-    }
-
-    func reset() {
-        lastPassed = 0
-    }
-}
 
 /// Tracks only the currently focused external window using NSWorkspace activation notifications
 /// and AXObserver notifications. No timers or periodic window scans are used.
 final class ActiveWindowTracker {
     var onChange: ((ActiveWindowSnapshot?) -> Void)?
+    /// Fired after a window is minimized/destroyed or an app is hidden so the visible-window
+    /// tracker can run a one-shot delayed reconciliation after the system animation.
+    var onWindowDisappeared: (() -> Void)?
 
     let pinnedRegistry = PinnedWindowRegistry()
 
     private var workspaceObservers: [NSObjectProtocol] = []
-    private var dragGlobalMonitor: Any?
-    private var dragLocalMonitor: Any?
-    private let dragGate = ActiveDragGate()
     private var observer: AXWindowObserver?
 
     private var currentPID: pid_t?
@@ -92,97 +74,18 @@ final class ActiveWindowTracker {
             self?.handleHide(app.processIdentifier)
         })
 
-        installDragMonitors()
         refreshFromFrontmost()
     }
 
     func stop() {
         guard started else { return }
         started = false
-        removeDragMonitors()
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.forEach { center.removeObserver($0) }
         workspaceObservers.removeAll()
         teardownCurrent()
         pinnedRegistry.noteActiveWindow(nil)
         emit(nil)
-    }
-
-    // MARK: - Live drag updates (~30 Hz)
-
-    private func installDragMonitors() {
-        guard dragGlobalMonitor == nil, dragLocalMonitor == nil else { return }
-        let gate = dragGate
-        dragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
-            let isUp = event.type == .leftMouseUp
-            if isUp {
-                gate.reset()
-                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
-            } else {
-                guard gate.shouldPass() else { return }
-                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
-            }
-        }
-        dragLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
-            let isUp = event.type == .leftMouseUp
-            if isUp {
-                gate.reset()
-                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
-            } else if gate.shouldPass() {
-                DispatchQueue.main.async { self?.publishActiveFrameDuringDrag() }
-            }
-            return event
-        }
-    }
-
-    private func removeDragMonitors() {
-        if let dragGlobalMonitor {
-            NSEvent.removeMonitor(dragGlobalMonitor)
-            self.dragGlobalMonitor = nil
-        }
-        if let dragLocalMonitor {
-            NSEvent.removeMonitor(dragLocalMonitor)
-            self.dragLocalMonitor = nil
-        }
-    }
-
-    private func publishActiveFrameDuringDrag() {
-        guard started, let ref = activeRef, observer != nil else { return }
-        guard !AXGeometry.isMinimized(ref.windowElement) else { return }
-        isMinimized = false
-        // Prefer the window server's live frame (the token value is its CGWindowNumber); AX
-        // geometry can lag a mouse drag and produce visible stepping.
-        if let cgFrame = Self.cgFrame(forToken: ref.token) {
-            emit(ActiveWindowSnapshot(token: ref.token, frame: cgFrame, bundleIdentifier: currentBundleIdentifier))
-        } else {
-            publishFrame(for: ref)
-        }
-    }
-
-    private static func cgFrame(forToken token: WindowToken) -> CGRect? {
-        // Synthetic fallback tokens use the high bit and have no CGWindowNumber.
-        guard token.value < (UInt64(1) << 62) else { return nil }
-        guard let infoList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[String: Any]] else { return nil }
-        let primaryHeight = ScreenProvider.primaryScreenHeight
-        for info in infoList {
-            guard let number = (info[kCGWindowNumber as String] as? NSNumber)?.uint64Value,
-                  number == token.value else { continue }
-            guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  ownerPID == token.pid else { continue }
-            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-            guard layer == 0 else { continue }
-            guard let bounds = info[kCGWindowBounds as String] as? [String: Any],
-                  let x = (bounds["X"] as? NSNumber)?.doubleValue,
-                  let y = (bounds["Y"] as? NSNumber)?.doubleValue,
-                  let width = (bounds["Width"] as? NSNumber)?.doubleValue,
-                  let height = (bounds["Height"] as? NSNumber)?.doubleValue else { continue }
-            let cgRect = CGRect(x: x, y: y, width: width, height: height)
-            return ScreenGeometry.appKitRect(fromAX: cgRect, primaryScreenHeight: primaryHeight)
-        }
-        return nil
     }
 
     /// Called after the Accessibility permission is granted or revoked.
@@ -255,6 +158,7 @@ final class ActiveWindowTracker {
         // Hidden applications have no visible focused window and pinned overlays would float
         // over nothing, so snow structures on any of that app's windows are removed.
         pinnedRegistry.removeAll(forPID: pid)
+        onWindowDisappeared?()
         guard currentPID == pid else { return }
         activeRef = nil
         isMinimized = false
@@ -313,6 +217,7 @@ final class ActiveWindowTracker {
                 pinnedRegistry.windowDidDisappear(existing.token)
                 pinnedRegistry.noteActiveWindow(nil)
                 emit(nil)
+                onWindowDisappeared?()
             } else {
                 pinnedRegistry.noteActiveWindow(existing)
                 publishFrame(for: existing)
@@ -339,6 +244,7 @@ final class ActiveWindowTracker {
             pinnedRegistry.windowDidDisappear(token)
             pinnedRegistry.noteActiveWindow(nil)
             emit(nil)
+            onWindowDisappeared?()
         } else {
             pinnedRegistry.noteActiveWindow(ref)
             publishFrame(for: ref)
@@ -481,6 +387,7 @@ final class ActiveWindowTracker {
                     pinnedRegistry.windowDidDisappear(ref.token)
                     pinnedRegistry.noteActiveWindow(nil)
                     emit(nil)
+                    onWindowDisappeared?()
                 }
             } else {
                 isMinimized = false
@@ -493,6 +400,7 @@ final class ActiveWindowTracker {
             pinnedRegistry.windowDidDisappear(ref.token)
             pinnedRegistry.noteActiveWindow(nil)
             emit(nil)
+            onWindowDisappeared?()
 
         case kAXWindowDeminiaturizedNotification:
             isMinimized = AXGeometry.isMinimized(ref.windowElement)
@@ -500,6 +408,7 @@ final class ActiveWindowTracker {
                 pinnedRegistry.windowDidDisappear(ref.token)
                 pinnedRegistry.noteActiveWindow(nil)
                 emit(nil)
+                onWindowDisappeared?()
             } else {
                 pinnedRegistry.noteActiveWindow(ref)
                 publishFrame(for: ref)
@@ -510,6 +419,7 @@ final class ActiveWindowTracker {
             activeRef = nil
             isMinimized = false
             resolveFocusedWindow(forceNewToken: true)
+            onWindowDisappeared?()
 
         default:
             break

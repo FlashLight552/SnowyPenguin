@@ -241,23 +241,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard visibleWindowTracker == nil else { return }
         let tracker = VisibleWindowTracker()
         tracker.onChange = { [weak self] snapshots in
-            Task { @MainActor in
-                self?.coordinator?.handleVisibleBackgroundWindows(snapshots)
-            }
+            self?.coordinator?.handleVisibleBackgroundWindows(snapshots)
         }
         tracker.onWindowFramesChange = { [weak self] frames in
-            Task { @MainActor in
-                guard let self else { return }
-                self.coordinator?.handleOnScreenWindowFrames(frames)
-                // A focused/transient window can vanish without an AX notification (system
-                // dialogs/popups). If the active window token is no longer on screen, re-resolve
-                // focus so its snow cap is dropped immediately.
-                if let active = self.lastActiveSnapshot,
-                   active.token.value < (UInt64(1) << 62),
-                   !frames.keys.contains(active.token) {
-                    self.windowTracker?.refreshFromFrontmost()
-                }
+            guard let self else { return }
+            self.coordinator?.handleOnScreenWindowFrames(frames)
+            // A focused/transient window can vanish without an AX notification (system
+            // dialogs/popups). If the active window token is no longer on screen, re-resolve
+            // focus so its snow cap is dropped immediately.
+            if let active = self.lastActiveSnapshot,
+               active.token.value < (UInt64(1) << 62),
+               !frames.keys.contains(active.token) {
+                self.windowTracker?.refreshFromFrontmost()
             }
+        }
+        tracker.onDraggedWindowFrame = { [weak self] token, frame in
+            self?.handleDraggedWindowFrame(token: token, frame: frame)
+        }
+        tracker.onDragEnded = { [weak self] in
+            self?.coordinator?.handleDragEnded()
         }
         visibleWindowTracker = tracker
         tracker.start()
@@ -279,11 +281,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         tracker.pinnedRegistry.onRemove = { [weak self] token in
             Task { @MainActor in
                 self?.coordinator?.handlePinnedWindowRemoved(token)
-                self?.visibleWindowTracker?.refresh()
+                self?.visibleWindowTracker?.schedulePostAnimationSync()
+            }
+        }
+        tracker.pinnedRegistry.onLateSyncNeeded = { [weak self] in
+            Task { @MainActor in
+                self?.visibleWindowTracker?.schedulePostAnimationSync()
+            }
+        }
+        tracker.onWindowDisappeared = { [weak self] in
+            Task { @MainActor in
+                self?.visibleWindowTracker?.schedulePostAnimationSync()
             }
         }
         windowTracker = tracker
         tracker.start()
+    }
+
+    private func handleDraggedWindowFrame(token: WindowToken, frame: CGRect) {
+        if let active = lastActiveSnapshot, active.token == token {
+            lastActiveSnapshot = ActiveWindowSnapshot(token: active.token, frame: frame, bundleIdentifier: active.bundleIdentifier)
+        }
+        coordinator?.handleDraggedWindowFrame(token: token, frame: frame)
     }
 
     // MARK: - Active window / fullscreen
